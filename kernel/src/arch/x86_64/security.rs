@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::memory::{virt_to_phys, PAGE_SIZE};
+use super::memory::{is_user_accessible, PAGE_SIZE};
 use super::{
     skyhawk_clac, skyhawk_cpuid, skyhawk_read_cr0, skyhawk_read_cr4, skyhawk_stac,
     skyhawk_write_cr0, skyhawk_write_cr4, CpuidResult,
@@ -85,14 +85,14 @@ pub fn init() -> SecurityStatus {
     status
 }
 
-pub fn copy_from_user(user_ptr: u64, dst: &mut [u8]) -> Result<usize, ()> {
-    if dst.is_empty() {
-        return Ok(0);
+fn check_user_range(user_ptr: u64, len: usize, require_write: bool) -> Result<(), ()> {
+    if len == 0 {
+        return Ok(());
     }
     if user_ptr == 0 {
         return Err(());
     }
-    let end = user_ptr.checked_add(dst.len() as u64).ok_or(())?;
+    let end = user_ptr.checked_add(len as u64).ok_or(())?;
     if end > USER_ADDR_LIMIT {
         return Err(());
     }
@@ -101,16 +101,26 @@ pub fn copy_from_user(user_ptr: u64, dst: &mut [u8]) -> Result<usize, ()> {
     let last_page = (end - 1) & !(PAGE_SIZE as u64 - 1);
     let mut page = first_page;
     loop {
-        if virt_to_phys(page).is_none() {
+        if !is_user_accessible(page, require_write) {
             return Err(());
         }
         if page == last_page {
             break;
         }
-        page = page.checked_add(PAGE_SIZE as u64).ok_or(())?;
+        page += PAGE_SIZE as u64;
     }
+    Ok(())
+}
+
+/// Safely copy bytes from a Ring-3 user pointer into a kernel buffer.
+pub fn copy_from_user(user_ptr: u64, dst: &mut [u8]) -> Result<usize, ()> {
+    if dst.is_empty() {
+        return Ok(0);
+    }
+    check_user_range(user_ptr, dst.len(), false)?;
 
     let smap = SMAP_ACTIVE.load(Ordering::Acquire);
+    // SAFETY: Range is canonical lower-half, verified PRESENT|USER, and SMAP-bracketed.
     unsafe {
         if smap {
             skyhawk_stac();
@@ -122,4 +132,26 @@ pub fn copy_from_user(user_ptr: u64, dst: &mut [u8]) -> Result<usize, ()> {
     }
 
     Ok(dst.len())
+}
+
+/// Safely copy bytes from a kernel buffer into a writable Ring-3 user pointer.
+pub fn copy_to_user(user_ptr: u64, src: &[u8]) -> Result<usize, ()> {
+    if src.is_empty() {
+        return Ok(0);
+    }
+    check_user_range(user_ptr, src.len(), true)?;
+
+    let smap = SMAP_ACTIVE.load(Ordering::Acquire);
+    // SAFETY: Range is canonical lower-half, verified PRESENT|USER|WRITABLE, and SMAP-bracketed.
+    unsafe {
+        if smap {
+            skyhawk_stac();
+        }
+        core::ptr::copy_nonoverlapping(src.as_ptr(), user_ptr as *mut u8, src.len());
+        if smap {
+            skyhawk_clac();
+        }
+    }
+
+    Ok(src.len())
 }

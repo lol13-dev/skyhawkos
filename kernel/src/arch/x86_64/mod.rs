@@ -89,7 +89,7 @@ extern "C" {
     pub fn skyhawk_stac();
     pub fn skyhawk_clac();
     pub fn skyhawk_syscall_entry();
-    pub fn skyhawk_run_ring3(user_rip: u64, user_rsp: u64, kstack_top: u64) -> u64;
+    pub fn skyhawk_run_ring3(user_rip: u64, user_rsp: u64, kstack_top: u64, user_cr3: u64) -> u64;
     pub fn skyhawk_exit_ring3(exit_code: u64) -> !;
 }
 

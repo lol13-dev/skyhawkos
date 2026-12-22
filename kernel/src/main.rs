@@ -135,7 +135,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A001 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for A002 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -420,7 +420,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A001)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A002)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -586,7 +586,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A001", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS A002", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -637,7 +637,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A001 // GROUND-ZERO DIAGNOSTICS",
+        "SKYHAWKOS A002 // RING-3 & CR3 DIAGNOSTICS",
         2,
         Rgb::SKY_BLUE,
     );
@@ -800,9 +800,10 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     let win32_color = if t.win32.ready {
         let _ = write!(
             line,
-            "WIN32 ABI : PE32+ (.exe) [OK]  reloc={}  IAT={}  GS:TEB/PEB LIVE",
+            "WIN32 ABI : PE32+ (.exe) [CPL=3 CR3]  reloc={}  IAT={}  leaked={}",
             t.win32.relocs_applied,
-            t.win32.imports_resolved
+            t.win32.imports_resolved,
+            t.win32.leaked_frames
         );
         Rgb::EMERALD
     } else {
@@ -829,16 +830,16 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A001 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS A002 commands:", Rgb::SKY_BLUE);
             term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
             term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
             term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
             term.push_line("  prexure [eco|bal|perf] - Inspect or switch PreXure profile", Rgb::TEXT_MAIN);
             term.push_line("  exe                  - Run live PE32+ (.exe) Win64 ABI test", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A001 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A002 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
-            term.push_line("  ring3 [attack]       - Run Ring-3 SYSCALL test (or #GP attack trap)", Rgb::TEXT_MAIN);
+            term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
         "cpu" => {
@@ -929,19 +930,26 @@ fn execute_raven_command(
             }
         }
         "exe" => {
-            term.push_line("Launching embedded PE32+ (skyhawk_probe.exe)...", Rgb::TEXT_MUTED);
+            term.push_line(
+                "Launching PE32+ (skyhawk_probe.exe) in isolated Ring-3 CR3...",
+                Rgb::TEXT_MUTED,
+            );
             let report = win32_abi::init();
             telemetry.win32 = report;
             if report.ready {
                 term.push_line(
                     &alloc::format!(
-                        "[PASS] PE32+ Win64 ABI OK: reloc={} IAT={} WriteFile={} bytes (unloaded)",
-                        report.relocs_applied, report.imports_resolved, report.bytes_written
+                        "[PASS] CPL=3 CR3=0x{:012X} reloc={} IAT={} WriteFile={}B (leaked={} frames)",
+                        report.cr3_phys,
+                        report.relocs_applied,
+                        report.imports_resolved,
+                        report.bytes_written,
+                        report.leaked_frames
                     ),
                     Rgb::EMERALD,
                 );
             } else {
-                term.push_line("[FAIL] PE32+ self-test failed (check serial log)", Rgb::ROSE);
+                term.push_line("[FAIL] Ring-3 PE32+ test failed (check serial log)", Rgb::ROSE);
             }
         }
         "uptime" => {
@@ -961,7 +969,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A001 (Alpha Ground-Zero) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS A002 (Alpha Ring-3 & CR3 Isolation) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -987,30 +995,78 @@ fn execute_raven_command(
             );
         }
         "ring3" => {
-            let attack = matches!(parts.next(), Some("attack"));
-            if attack {
-                term.push_line("Launching rogue Ring-3 task (executes privileged 'cli')...", Rgb::AMBER);
-            } else {
-                term.push_line("Dropping into Ring 3 (CPL=3) via IRETQ -> SYSCALL/SYSRET...", Rgb::TEXT_MUTED);
+            use arch::x86_64::syscall::Ring3Mode;
+            let mode = match parts.next() {
+                None => Ring3Mode::Normal,
+                Some("attack") => Ring3Mode::AttackCli,
+                Some("attack-mem") => Ring3Mode::AttackKernelRead,
+                Some("attack-umip") => Ring3Mode::AttackUmip,
+                Some(other) => {
+                    term.push_line(
+                        &alloc::format!(
+                            "Unknown ring3 mode '{}'. Use: ring3 [attack|attack-mem|attack-umip]",
+                            other
+                        ),
+                        Rgb::AMBER,
+                    );
+                    return false;
+                }
+            };
+
+            match mode {
+                Ring3Mode::Normal => term.push_line(
+                    "Spawning private CR3 AddressSpace -> Ring 3 SYSCALL/SYSRET...",
+                    Rgb::TEXT_MUTED,
+                ),
+                Ring3Mode::AttackCli => term.push_line(
+                    "Spawning rogue CR3 task (executes privileged 'cli')...",
+                    Rgb::AMBER,
+                ),
+                Ring3Mode::AttackKernelRead => term.push_line(
+                    "Spawning rogue CR3 task (reads kernel heap 0xFFFF900000000000)...",
+                    Rgb::AMBER,
+                ),
+                Ring3Mode::AttackUmip => term.push_line(
+                    "Spawning rogue CR3 task (executes 'sgdt [rsp]' to test UMIP)...",
+                    Rgb::AMBER,
+                ),
             }
-            match arch::x86_64::syscall::run_ring3_test(attack) {
+
+            match arch::x86_64::syscall::run_ring3_test(mode) {
                 Ok(res) => {
+                    let leak_col = if res.leaked_frames == 0 {
+                        Rgb::EMERALD
+                    } else {
+                        Rgb::ROSE
+                    };
                     if let Some(vec) = res.fault_vector {
+                        let name = if vec == 14 { "#PF" } else { "#GP" };
                         term.push_line(
                             &alloc::format!(
-                                "[BLOCKED] CPU trapped Ring-3 attack (vector {} #GP) -> task killed, OS safe!",
-                                vec
+                                "[BLOCKED] CR3=0x{:012X} trapped vector {} ({}) -> task killed, OS safe!",
+                                res.cr3_phys,
+                                vec,
+                                name
                             ),
                             Rgb::EMERALD,
+                        );
+                        term.push_line(
+                            &alloc::format!(
+                                "[PMM ] AddressSpace dropped (leaked={} frames)",
+                                res.leaked_frames
+                            ),
+                            leak_col,
                         );
                     } else {
                         term.push_line(&alloc::format!("[RING3] {}", res.output), Rgb::SKY_BLUE);
                         term.push_line(
                             &alloc::format!(
-                                "[PASS] Ring-3 exited cleanly (SYS_EXIT={}) & pages unloaded",
-                                res.exit_code
+                                "[PASS] CR3=0x{:012X} SYS_EXIT={} (leaked={} frames)",
+                                res.cr3_phys,
+                                res.exit_code,
+                                res.leaked_frames
                             ),
-                            Rgb::EMERALD,
+                            leak_col,
                         );
                     }
                 }
@@ -1036,7 +1092,7 @@ pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A001 (Alpha Ground-Zero Build)");
+    serial_println!("  skyhawkOS A002 (Alpha Security & Ring-3 Isolation)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -1057,6 +1113,7 @@ pub extern "C" fn kmain() -> ! {
         _ => arch::x86_64::memory::MemoryReport::default(),
     };
 
+    arch::x86_64::pic::init();
     let win32_report = if mem_report.heap_verified {
         win32_abi::init()
     } else {
@@ -1109,19 +1166,22 @@ pub extern "C" fn kmain() -> ! {
         serial_println!("[WARN] Limine framebuffer response unavailable.");
     }
 
-    arch::x86_64::pic::init();
-    match arch::x86_64::syscall::run_ring3_test(false) {
-        Ok(res) if res.fault_vector.is_none() && res.exit_code == 45 => {
+    match arch::x86_64::syscall::run_ring3_test(arch::x86_64::syscall::Ring3Mode::Normal) {
+        Ok(res) if res.fault_vector.is_none() && res.exit_code == 58 && res.leaked_frames == 0 => {
             serial_println!(
-                "[RING3] Boot self-test PASS: CPL=3 SYSCALL/SYSRET returned {} bytes (pages unloaded)",
-                res.exit_code
+                "[RING3] Boot self-test PASS: CR3=0x{:012X} CPL=3 SYSCALL/SYSRET returned {} bytes (leaked={} frames)",
+                res.cr3_phys,
+                res.exit_code,
+                res.leaked_frames
             );
         }
         Ok(res) => {
             serial_println!(
-                "[RING3] Boot self-test unexpected exit=0x{:X} fault={:?}",
+                "[RING3] Boot self-test unexpected CR3=0x{:012X} exit=0x{:X} fault={:?} leaked={}",
+                res.cr3_phys,
                 res.exit_code,
-                res.fault_vector
+                res.fault_vector,
+                res.leaked_frames
             );
         }
         Err(e) => serial_println!("[RING3] Boot self-test FAILED: {}", e),
@@ -1164,7 +1224,7 @@ pub extern "C" fn kmain() -> ! {
     }
 
     serial_println!("[UI  ] desktop-raven interactive terminal online.");
-    serial_println!("[OK  ] skyhawkOS A001 online — click QEMU window and type 'help'");
+    serial_println!("[OK  ] skyhawkOS A002 online — click QEMU window and type 'help'");
 
     x86_64::instructions::interrupts::enable();
 

@@ -147,13 +147,24 @@ pub extern "C" fn skyhawk_exception_dispatch(frame: &InterruptFrame) {
     }
 
     if (frame.cs & 3) == 3 {
-        crate::serial_println!(
-            "[RING3] Fault trapped & contained: vector {} ({}) at RIP=0x{:016X} ERR=0x{:X}",
-            frame.vector,
-            exception_name(frame.vector),
-            frame.rip,
-            frame.error_code
-        );
+        if frame.vector == 14 {
+            // SAFETY: CR2 holds the faulting linear address on #PF.
+            let cr2 = unsafe { skyhawk_read_cr2() };
+            crate::serial_println!(
+                "[RING3] Fault trapped & contained: vector 14 (#PF Page Fault) at RIP=0x{:016X} CR2=0x{:016X} ERR=0x{:X}",
+                frame.rip,
+                cr2,
+                frame.error_code
+            );
+        } else {
+            crate::serial_println!(
+                "[RING3] Fault trapped & contained: vector {} ({}) at RIP=0x{:016X} ERR=0x{:X}",
+                frame.vector,
+                exception_name(frame.vector),
+                frame.rip,
+                frame.error_code
+            );
+        }
         unsafe {
             super::skyhawk_exit_ring3(super::syscall::RING3_FAULT_FLAG | frame.vector);
         }

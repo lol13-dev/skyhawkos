@@ -1,13 +1,8 @@
-use alloc::alloc::{alloc, alloc_zeroed, dealloc};
-use alloc::collections::BTreeMap;
 use alloc::string::String;
-use core::alloc::Layout;
-use core::ptr;
-use core::slice;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 use spin::Mutex;
 
-use crate::arch::x86_64::memory::{alloc_zeroed_frame, map_page, PageFlags, PAGE_SIZE};
+use crate::arch::x86_64::security::{copy_from_user, copy_to_user};
 
 // Standard Win32 console handle constants
 pub const STD_INPUT_HANDLE: i32 = -10;
@@ -19,20 +14,20 @@ pub const HANDLE_STDOUT: u64 = 0x0000_0000_0000_1001;
 pub const HANDLE_STDERR: u64 = 0x0000_0000_0000_1002;
 pub const INVALID_HANDLE_VALUE: u64 = u64::MAX;
 
-const PROCESS_HEAP_HANDLE: u64 = 0x0000_0000_534B_4850; // "SKHP"
-const HEAP_ZERO_MEMORY: u32 = 0x0000_0008;
-const PAGE_EXECUTE_READ: u32 = 0x20;
-const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-const PAGE_READONLY: u32 = 0x02;
+// skyhawkOS Ring-3 Win32 SYSCALL ABI numbers
+pub const SYS_WIN32_GET_STD_HANDLE: u32 = 100;
+pub const SYS_WIN32_WRITE_FILE: u32 = 101;
+pub const SYS_WIN32_GET_PID: u32 = 102;
+pub const SYS_WIN32_GET_TID: u32 = 103;
+pub const SYS_WIN32_GET_LAST_ERROR: u32 = 104;
+pub const SYS_WIN32_SET_LAST_ERROR: u32 = 105;
+pub const SYS_WIN32_EXIT_PROCESS: u32 = 106;
+pub const SYS_WIN32_GET_PROC_HEAP: u32 = 107;
 
-/// Higher-half region reserved for Win32 `VirtualAlloc` allocations (PML4 index 336).
-const WIN32_VALLOC_BASE: u64 = 0xFFFF_A800_0000_0000;
+const PROCESS_HEAP_HANDLE: u64 = 0x0000_0000_534B_4850; // "SKHP"
 
 static LAST_ERROR: AtomicU32 = AtomicU32::new(0);
 static LAST_EXIT_CODE: AtomicU32 = AtomicU32::new(0);
-static NEXT_VALLOC_ADDR: AtomicU64 = AtomicU64::new(WIN32_VALLOC_BASE);
-
-static HEAP_TRACKER: Mutex<BTreeMap<usize, Layout>> = Mutex::new(BTreeMap::new());
 static STDOUT_CAPTURE: Mutex<String> = Mutex::new(String::new());
 
 pub fn clear_stdout_capture() {
@@ -47,7 +42,7 @@ pub fn take_stdout_capture() -> String {
 }
 
 // ============================================================================
-// Core kernel32.dll & ntdll.dll Microsoft x64 (`extern "win64"`) Shims
+// Core kernel32.dll Handlers (Invoked Exclusively via Ring-3 SYSCALL Dispatch)
 // ============================================================================
 
 pub extern "win64" fn win32_get_std_handle(std_handle: i32) -> u64 {
@@ -60,43 +55,6 @@ pub extern "win64" fn win32_get_std_handle(std_handle: i32) -> u64 {
             INVALID_HANDLE_VALUE
         }
     }
-}
-
-pub extern "win64" fn win32_write_file(
-    handle: u64,
-    buffer: *const u8,
-    bytes_to_write: u32,
-    bytes_written_out: *mut u32,
-    _overlapped: *mut u8,
-) -> i32 {
-    if buffer.is_null() || (handle != HANDLE_STDOUT && handle != HANDLE_STDERR) {
-        LAST_ERROR.store(6, Ordering::Relaxed);
-        return 0;
-    }
-
-    let len = bytes_to_write as usize;
-    // SAFETY: Caller passes a valid readable buffer of `bytes_to_write` bytes under Win32 ABI.
-    let data = unsafe { slice::from_raw_parts(buffer, len) };
-
-    if let Ok(text) = core::str::from_utf8(data) {
-        crate::serial_print!("[EXE ] {}", text);
-        let mut cap = STDOUT_CAPTURE.lock();
-        if cap.len() + text.len() <= 512 {
-            cap.push_str(text);
-        }
-    } else {
-        crate::serial_println!("[EXE ] <binary write: {} bytes>", len);
-    }
-
-    if !bytes_written_out.is_null() {
-        // SAFETY: Caller provided a writable DWORD pointer for `lpNumberOfBytesWritten`.
-        unsafe {
-            *bytes_written_out = bytes_to_write;
-        }
-    }
-
-    LAST_ERROR.store(0, Ordering::Relaxed);
-    1 // TRUE
 }
 
 pub extern "win64" fn win32_get_current_process_id() -> u32 {
@@ -124,127 +82,89 @@ pub extern "win64" fn win32_get_process_heap() -> u64 {
     PROCESS_HEAP_HANDLE
 }
 
-pub extern "win64" fn win32_heap_alloc(heap: u64, flags: u32, size: usize) -> *mut u8 {
-    if heap != PROCESS_HEAP_HANDLE || size == 0 {
-        LAST_ERROR.store(87, Ordering::Relaxed); // ERROR_INVALID_PARAMETER
-        return ptr::null_mut();
-    }
-
-    let layout = match Layout::from_size_align(size, 16) {
-        Ok(l) => l,
-        Err(_) => return ptr::null_mut(),
-    };
-
-    // SAFETY: `layout` has non-zero size and 16-byte alignment required by Win64 HeapAlloc.
-    let ptr = unsafe {
-        if (flags & HEAP_ZERO_MEMORY) != 0 {
-            alloc_zeroed(layout)
-        } else {
-            alloc(layout)
-        }
-    };
-
-    if ptr.is_null() {
-        LAST_ERROR.store(8, Ordering::Relaxed); // ERROR_NOT_ENOUGH_MEMORY
-        return ptr::null_mut();
-    }
-
-    HEAP_TRACKER.lock().insert(ptr as usize, layout);
-    ptr
-}
-
-pub extern "win64" fn win32_heap_free(heap: u64, _flags: u32, mem: *mut u8) -> i32 {
-    if heap != PROCESS_HEAP_HANDLE || mem.is_null() {
+/// Ring-3-safe `KERNEL32.dll!WriteFile` handler invoked from `SYSCALL` dispatch.
+/// Validates both user-space buffer (`copy_from_user`) and `bytes_written_out` (`copy_to_user`).
+pub fn syscall_write_file(
+    handle: u64,
+    user_buf: u64,
+    bytes_to_write: u32,
+    user_written_out: u64,
+    _user_overlapped: u64,
+) -> i32 {
+    if user_buf == 0 || (handle != HANDLE_STDOUT && handle != HANDLE_STDERR) {
+        LAST_ERROR.store(6, Ordering::Relaxed); // ERROR_INVALID_HANDLE
         return 0;
     }
 
-    let layout = match HEAP_TRACKER.lock().remove(&(mem as usize)) {
-        Some(l) => l,
-        None => {
-            LAST_ERROR.store(87, Ordering::Relaxed);
+    let total = (bytes_to_write as usize).min(4096);
+    let mut done = 0usize;
+    let mut kbuf = [0u8; 256];
+
+    while done < total {
+        let chunk = (total - done).min(kbuf.len());
+        let src_va = match user_buf.checked_add(done as u64) {
+            Some(v) => v,
+            None => {
+                LAST_ERROR.store(998, Ordering::Relaxed); // ERROR_NOACCESS
+                return 0;
+            }
+        };
+
+        if copy_from_user(src_va, &mut kbuf[..chunk]).is_err() {
+            crate::serial_println!(
+                "[SEC ] Win32 WriteFile rejected invalid user ptr 0x{:016X} (len={})",
+                src_va,
+                chunk
+            );
+            LAST_ERROR.store(998, Ordering::Relaxed);
             return 0;
         }
-    };
 
-    // SAFETY: Pointer and layout were recorded by `win32_heap_alloc`.
-    unsafe {
-        dealloc(mem, layout);
-    }
-    1
-}
+        if let Ok(text) = core::str::from_utf8(&kbuf[..chunk]) {
+            crate::serial_print!("[EXE ] {}", text);
+            let mut cap = STDOUT_CAPTURE.lock();
+            if cap.len() + text.len() <= 512 {
+                cap.push_str(text);
+            }
+        } else {
+            crate::serial_println!("[EXE ] <binary write: {} bytes>", chunk);
+        }
 
-pub extern "win64" fn win32_virtual_alloc(
-    _requested_addr: u64,
-    size: usize,
-    _alloc_type: u32,
-    protect: u32,
-) -> *mut u8 {
-    if size == 0 {
-        return ptr::null_mut();
+        done += chunk;
     }
 
-    let pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    let total_bytes = (pages * PAGE_SIZE) as u64;
-    let base = NEXT_VALLOC_ADDR.fetch_add(total_bytes, Ordering::SeqCst);
-
-    let mut flags = PageFlags::PRESENT;
-    if protect != PAGE_READONLY && protect != PAGE_EXECUTE_READ {
-        flags |= PageFlags::WRITABLE;
-    }
-    if protect != PAGE_EXECUTE_READ && protect != PAGE_EXECUTE_READWRITE {
-        flags |= PageFlags::NO_EXECUTE;
-    }
-
-    for i in 0..pages {
-        let Some(phys) = alloc_zeroed_frame() else {
-            LAST_ERROR.store(8, Ordering::Relaxed);
-            return ptr::null_mut();
-        };
-        if map_page(base + (i * PAGE_SIZE) as u64, phys, flags).is_err() {
-            LAST_ERROR.store(8, Ordering::Relaxed);
-            return ptr::null_mut();
+    if user_written_out != 0 {
+        let written_bytes = (done as u32).to_le_bytes();
+        if copy_to_user(user_written_out, &written_bytes).is_err() {
+            crate::serial_println!(
+                "[SEC ] Win32 WriteFile rejected invalid lpNumberOfBytesWritten ptr 0x{:016X}",
+                user_written_out
+            );
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
         }
     }
 
-    base as *mut u8
+    LAST_ERROR.store(0, Ordering::Relaxed);
+    1 // TRUE
 }
 
-pub extern "win64" fn ntdll_rtl_zero_memory(dst: *mut u8, len: usize) {
-    if !dst.is_null() && len > 0 {
-        // SAFETY: Caller supplies a valid writable destination region.
-        unsafe {
-            ptr::write_bytes(dst, 0, len);
-        }
-    }
-}
-
-/// Resolve a `KERNEL32.dll` / `NTDLL.dll` import by DLL + symbol name into a Win64 ABI address.
-pub fn resolve_import(dll_name: &str, symbol_name: &str) -> Option<u64> {
-    if dll_name.eq_ignore_ascii_case("kernel32.dll") {
-        let addr = match symbol_name {
-            "GetStdHandle" => win32_get_std_handle as *const () as usize as u64,
-            "WriteFile" => win32_write_file as *const () as usize as u64,
-            "GetCurrentProcessId" => win32_get_current_process_id as *const () as usize as u64,
-            "GetCurrentThreadId" => win32_get_current_thread_id as *const () as usize as u64,
-            "GetLastError" => win32_get_last_error as *const () as usize as u64,
-            "SetLastError" => win32_set_last_error as *const () as usize as u64,
-            "ExitProcess" => win32_exit_process as *const () as usize as u64,
-            "GetProcessHeap" => win32_get_process_heap as *const () as usize as u64,
-            "HeapAlloc" => win32_heap_alloc as *const () as usize as u64,
-            "HeapFree" => win32_heap_free as *const () as usize as u64,
-            "VirtualAlloc" => win32_virtual_alloc as *const () as usize as u64,
-            _ => return None,
-        };
-        return Some(addr);
+/// Resolve a `KERNEL32.dll` import into `(syscall_number, win64_arg_count)` so the PE32+
+/// loader emits a Ring-3 `SYSCALL` thunk instead of patching a Ring-0 address into the IAT.
+pub fn resolve_import_syscall(dll_name: &str, symbol_name: &str) -> Option<(u32, usize)> {
+    if !dll_name.eq_ignore_ascii_case("kernel32.dll") {
+        return None;
     }
 
-    if dll_name.eq_ignore_ascii_case("ntdll.dll") {
-        let addr = match symbol_name {
-            "RtlZeroMemory" => ntdll_rtl_zero_memory as *const () as usize as u64,
-            _ => return None,
-        };
-        return Some(addr);
+    match symbol_name {
+        "GetStdHandle" => Some((SYS_WIN32_GET_STD_HANDLE, 1)),
+        "WriteFile" => Some((SYS_WIN32_WRITE_FILE, 5)),
+        "GetCurrentProcessId" => Some((SYS_WIN32_GET_PID, 0)),
+        "GetCurrentThreadId" => Some((SYS_WIN32_GET_TID, 0)),
+        "GetLastError" => Some((SYS_WIN32_GET_LAST_ERROR, 0)),
+        "SetLastError" => Some((SYS_WIN32_SET_LAST_ERROR, 1)),
+        "ExitProcess" => Some((SYS_WIN32_EXIT_PROCESS, 1)),
+        "GetProcessHeap" => Some((SYS_WIN32_GET_PROC_HEAP, 0)),
+        _ => None,
     }
-
-    None
 }

@@ -104,7 +104,7 @@ pub fn validate_payload(root: &Path) -> PayloadCheck {
 
     let summary = if bootx64_ok && kernel_ok && config_ok {
         format!(
-            "All A001 UEFI binaries verified (BOOTX64.EFI: {} KiB, kernel: {} KiB)",
+            "All A002 UEFI binaries verified (BOOTX64.EFI: {} KiB, kernel: {} KiB)",
             bootx64_bytes / 1024,
             kernel_bytes / 1024
         )
@@ -128,9 +128,9 @@ pub fn scan_targets() -> Vec<DriveTarget> {
     let mut targets = Vec::new();
 
     #[cfg(windows)]
-    let preview_path = PathBuf::from(r"C:\skyhawkOS\stage-A001");
+    let preview_path = PathBuf::from(r"C:\skyhawkOS\stage-A002");
     #[cfg(not(windows))]
-    let preview_path = PathBuf::from("build/stage-A001");
+    let preview_path = PathBuf::from("build/stage-A002");
 
     targets.push(DriveTarget {
         label: format!(
@@ -171,7 +171,7 @@ pub fn scan_targets() -> Vec<DriveTarget> {
     targets
 }
 
-/// Copy the A001 UEFI payload to `dest_root` and verify every file via read-back FNV-1a checksum.
+/// Copy the A002 UEFI payload to `dest_root` and verify every file via read-back FNV-1a checksum.
 pub fn stage_uefi_payload(
     payload_root: &Path,
     dest_root: &Path,
@@ -206,12 +206,12 @@ pub fn stage_uefi_payload(
 
     let files: [(&str, &str); 3] = [
         ("EFI/BOOT/BOOTX64.EFI", "Limine x86_64 UEFI Bootloader"),
-        ("boot/skyhawk-kernel", "skyhawkOS A001 Kernel (90% Rust + 10% C++23)"),
+        ("boot/skyhawk-kernel", "skyhawkOS A002 Kernel (90% Rust + 10% C++23)"),
         ("boot/limine/limine.conf", "Limine Boot Configuration"),
     ];
 
     let mut manifest = String::from(
-        "skyhawkOS A001 (Alpha Ground-Zero) — UEFI Boot-Bridge Manifest\r\n\
+        "skyhawkOS A002 (Alpha Ring-3 Isolation) — UEFI Boot-Bridge Manifest\r\n\
          ==============================================================\r\n",
     );
 
@@ -318,7 +318,7 @@ pub fn stage_uefi_payload(
         "\r\nIntel MacBook Pro (A1707) Bare-Metal Boot Steps:\r\n\
          1. Safely eject the FAT32 USB drive.\r\n\
          2. Plug into the MacBook Pro and power on while holding Option (Alt).\r\n\
-         3. Select 'EFI Boot' -> Limine boots skyhawkOS A001 without touching macOS.\r\n",
+         3. Select 'EFI Boot' -> Limine boots skyhawkOS A002 without touching macOS.\r\n",
     );
 
     let manifest_path = dest_root.join("skyhawk-manifest.txt");

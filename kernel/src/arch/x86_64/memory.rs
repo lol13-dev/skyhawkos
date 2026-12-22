@@ -41,6 +41,7 @@ bitflags! {
 pub enum MapError {
     NotInitialized,
     UnalignedAddress,
+    InvalidUserAddress,
     OutOfMemory,
     AlreadyMapped,
     NotMapped,
@@ -63,6 +64,7 @@ pub struct MemoryReport {
 static KERNEL_HEAP: LockedHeap = LockedHeap::empty();
 
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
+static KERNEL_CR3: AtomicU64 = AtomicU64::new(0);
 static NX_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static PMM: Mutex<Option<BitmapFrameAllocator>> = Mutex::new(None);
 static VMM_LOCK: Mutex<()> = Mutex::new(());
@@ -286,6 +288,16 @@ pub fn free_frame(phys: u64) {
     }
 }
 
+/// Returns the physical address of the boot/kernel PML4 root saved during `memory::init()`.
+pub fn kernel_cr3() -> u64 {
+    KERNEL_CR3.load(Ordering::Acquire)
+}
+
+/// Returns the current number of free 4 KiB physical frames in the PMM.
+pub fn free_frame_count() -> usize {
+    PMM.lock().as_ref().map(|p| p.free_frames).unwrap_or(0)
+}
+
 // ============================================================================
 // 4-Level x86_64 Paging VMM (PML4 -> PDPT -> PD -> PT)
 // ============================================================================
@@ -318,8 +330,13 @@ fn ensure_next_table(entry: &mut u64, allow_user: bool) -> Result<u64, MapError>
     Ok(new_table_phys)
 }
 
-/// Map a 4 KiB virtual page to a 4 KiB physical frame in the active CR3 address space.
-pub fn map_page(virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> {
+/// Map a 4 KiB virtual page inside a specific PML4 root (`pml4_phys`).
+pub fn map_page_in(
+    pml4_phys: u64,
+    virt: u64,
+    phys: u64,
+    flags: PageFlags,
+) -> Result<(), MapError> {
     if HHDM_OFFSET.load(Ordering::Acquire) == 0 {
         return Err(MapError::NotInitialized);
     }
@@ -328,7 +345,8 @@ pub fn map_page(virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> 
     }
 
     let _guard = VMM_LOCK.lock();
-    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    let pml4_clean = pml4_phys & PHYS_ADDR_MASK;
+    let active_cr3 = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
     let allow_user = flags.contains(PageFlags::USER);
 
     let i4 = ((virt >> 39) & 0x1FF) as usize;
@@ -336,7 +354,7 @@ pub fn map_page(virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> 
     let i2 = ((virt >> 21) & 0x1FF) as usize;
     let i1 = ((virt >> 12) & 0x1FF) as usize;
 
-    let pml4 = page_table_mut(pml4_phys);
+    let pml4 = page_table_mut(pml4_clean);
     let pdpt_phys = ensure_next_table(&mut pml4[i4], allow_user)?;
     let pdpt = page_table_mut(pdpt_phys);
     let pd_phys = ensure_next_table(&mut pdpt[i3], allow_user)?;
@@ -350,14 +368,22 @@ pub fn map_page(virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> 
 
     let effective = sanitize_flags(flags | PageFlags::PRESENT);
     pt[i1] = (phys & PHYS_ADDR_MASK) | effective.bits();
-    flush_tlb(virt);
+    if pml4_clean == active_cr3 {
+        flush_tlb(virt);
+    }
 
     Ok(())
 }
 
-/// Unmap a 4 KiB virtual page and return its former physical frame address.
+/// Map a 4 KiB virtual page in the active CR3 address space.
+pub fn map_page(virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> {
+    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    map_page_in(pml4_phys, virt, phys, flags)
+}
+
+/// Unmap a 4 KiB virtual page inside a specific PML4 root and return its physical frame.
 #[allow(dead_code)]
-pub fn unmap_page(virt: u64) -> Result<u64, MapError> {
+pub fn unmap_page_in(pml4_phys: u64, virt: u64) -> Result<u64, MapError> {
     if HHDM_OFFSET.load(Ordering::Acquire) == 0 {
         return Err(MapError::NotInitialized);
     }
@@ -366,14 +392,15 @@ pub fn unmap_page(virt: u64) -> Result<u64, MapError> {
     }
 
     let _guard = VMM_LOCK.lock();
-    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    let pml4_clean = pml4_phys & PHYS_ADDR_MASK;
+    let active_cr3 = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
 
     let i4 = ((virt >> 39) & 0x1FF) as usize;
     let i3 = ((virt >> 30) & 0x1FF) as usize;
     let i2 = ((virt >> 21) & 0x1FF) as usize;
     let i1 = ((virt >> 12) & 0x1FF) as usize;
 
-    let e4 = page_table_mut(pml4_phys)[i4];
+    let e4 = page_table_mut(pml4_clean)[i4];
     if (e4 & PageFlags::PRESENT.bits()) == 0 {
         return Err(MapError::NotMapped);
     }
@@ -399,25 +426,34 @@ pub fn unmap_page(virt: u64) -> Result<u64, MapError> {
     }
 
     pt[i1] = 0;
-    flush_tlb(virt);
+    if pml4_clean == active_cr3 {
+        flush_tlb(virt);
+    }
     Ok(e1 & PHYS_ADDR_MASK)
 }
 
-/// Translate any mapped virtual address (4 KiB, 2 MiB, or 1 GiB page) to its physical address.
-pub fn virt_to_phys(virt: u64) -> Option<u64> {
+/// Unmap a 4 KiB virtual page in the active CR3 address space.
+#[allow(dead_code)]
+pub fn unmap_page(virt: u64) -> Result<u64, MapError> {
+    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    unmap_page_in(pml4_phys, virt)
+}
+
+/// Translate any mapped virtual address inside a specific PML4 root.
+pub fn virt_to_phys_in(pml4_phys: u64, virt: u64) -> Option<u64> {
     if HHDM_OFFSET.load(Ordering::Acquire) == 0 {
         return None;
     }
 
     let _guard = VMM_LOCK.lock();
-    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    let pml4_clean = pml4_phys & PHYS_ADDR_MASK;
 
     let i4 = ((virt >> 39) & 0x1FF) as usize;
     let i3 = ((virt >> 30) & 0x1FF) as usize;
     let i2 = ((virt >> 21) & 0x1FF) as usize;
     let i1 = ((virt >> 12) & 0x1FF) as usize;
 
-    let e4 = page_table_mut(pml4_phys)[i4];
+    let e4 = page_table_mut(pml4_clean)[i4];
     if (e4 & PageFlags::PRESENT.bits()) == 0 {
         return None;
     }
@@ -444,6 +480,168 @@ pub fn virt_to_phys(virt: u64) -> Option<u64> {
     }
 
     Some((e1 & PHYS_ADDR_MASK) + (virt & 0xFFF))
+}
+
+/// Translate any mapped virtual address in the active CR3 address space.
+pub fn virt_to_phys(virt: u64) -> Option<u64> {
+    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    virt_to_phys_in(pml4_phys, virt)
+}
+
+/// Verify that `virt` is mapped in the active `CR3` with `PRESENT | USER` at every
+/// paging level, and with `WRITABLE` when `require_write` is true.
+pub fn is_user_accessible(virt: u64, require_write: bool) -> bool {
+    if HHDM_OFFSET.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+
+    let _guard = VMM_LOCK.lock();
+    let pml4_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    let required_branch = PageFlags::PRESENT.bits() | PageFlags::USER.bits();
+    let required_leaf = if require_write {
+        required_branch | PageFlags::WRITABLE.bits()
+    } else {
+        required_branch
+    };
+
+    let i4 = ((virt >> 39) & 0x1FF) as usize;
+    let i3 = ((virt >> 30) & 0x1FF) as usize;
+    let i2 = ((virt >> 21) & 0x1FF) as usize;
+    let i1 = ((virt >> 12) & 0x1FF) as usize;
+
+    let e4 = page_table_mut(pml4_phys)[i4];
+    if (e4 & required_branch) != required_branch {
+        return false;
+    }
+
+    let e3 = page_table_mut(e4)[i3];
+    if (e3 & required_branch) != required_branch {
+        return false;
+    }
+    if (e3 & PageFlags::HUGE_PAGE.bits()) != 0 {
+        return (e3 & required_leaf) == required_leaf;
+    }
+
+    let e2 = page_table_mut(e3)[i2];
+    if (e2 & required_branch) != required_branch {
+        return false;
+    }
+    if (e2 & PageFlags::HUGE_PAGE.bits()) != 0 {
+        return (e2 & required_leaf) == required_leaf;
+    }
+
+    let e1 = page_table_mut(e2)[i1];
+    (e1 & required_leaf) == required_leaf
+}
+
+// ============================================================================
+// Per-Process CR3 Address Space (Isolated Lower Half + Shared Kernel Half)
+// ============================================================================
+
+/// Owns a private 4-level page-table root (`PML4`) for one Ring-3 process.
+pub struct AddressSpace {
+    pml4_phys: u64,
+}
+
+impl AddressSpace {
+    /// Create a fresh process PML4 with a zeroed lower half and shared kernel upper half.
+    pub fn create() -> Option<Self> {
+        let k_cr3 = kernel_cr3();
+        if k_cr3 == 0 || HHDM_OFFSET.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+
+        let pml4_phys = alloc_zeroed_frame()?;
+        {
+            let _guard = VMM_LOCK.lock();
+            let src = page_table_mut(k_cr3);
+            let dst = page_table_mut(pml4_phys);
+            for i in 256..512 {
+                dst[i] = src[i] & !PageFlags::USER.bits();
+            }
+        }
+
+        Some(Self { pml4_phys })
+    }
+
+    #[inline]
+    pub fn pml4_phys(&self) -> u64 {
+        self.pml4_phys
+    }
+
+    /// Map a 4 KiB user page into the isolated lower half.
+    pub fn map_page(&self, virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> {
+        if (virt >> 47) != 0 {
+            return Err(MapError::InvalidUserAddress);
+        }
+        map_page_in(self.pml4_phys, virt, phys, flags)
+    }
+}
+
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        let pml4_phys = self.pml4_phys;
+        if pml4_phys == 0 || pml4_phys == kernel_cr3() {
+            return;
+        }
+
+        let active_cr3 = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+        if active_cr3 == pml4_phys {
+            crate::serial_println!(
+                "[ERR ] Refusing to free active process CR3=0x{:012X}",
+                pml4_phys
+            );
+            return;
+        }
+
+        self.pml4_phys = 0;
+        let _guard = VMM_LOCK.lock();
+        let pml4 = page_table_mut(pml4_phys);
+
+        for i4 in 0..256 {
+            let e4 = pml4[i4];
+            if (e4 & PageFlags::PRESENT.bits()) == 0 {
+                continue;
+            }
+            let pdpt_phys = e4 & PHYS_ADDR_MASK;
+            let pdpt = page_table_mut(pdpt_phys);
+            for i3 in 0..512 {
+                let e3 = pdpt[i3];
+                if (e3 & PageFlags::PRESENT.bits()) == 0
+                    || (e3 & PageFlags::HUGE_PAGE.bits()) != 0
+                {
+                    continue;
+                }
+                let pd_phys = e3 & PHYS_ADDR_MASK;
+                let pd = page_table_mut(pd_phys);
+                for i2 in 0..512 {
+                    let e2 = pd[i2];
+                    if (e2 & PageFlags::PRESENT.bits()) == 0
+                        || (e2 & PageFlags::HUGE_PAGE.bits()) != 0
+                    {
+                        continue;
+                    }
+                    let pt_phys = e2 & PHYS_ADDR_MASK;
+                    let pt = page_table_mut(pt_phys);
+                    for i1 in 0..512 {
+                        let e1 = pt[i1];
+                        if (e1 & PageFlags::PRESENT.bits()) != 0 {
+                            free_frame(e1 & PHYS_ADDR_MASK);
+                            pt[i1] = 0;
+                        }
+                    }
+                    free_frame(pt_phys);
+                    pd[i2] = 0;
+                }
+                free_frame(pd_phys);
+                pdpt[i3] = 0;
+            }
+            free_frame(pdpt_phys);
+            pml4[i4] = 0;
+        }
+
+        free_frame(pml4_phys);
+    }
 }
 
 // ============================================================================
@@ -484,6 +682,7 @@ pub fn init(hhdm_offset: u64, mmap: &MemoryMapResponse) -> MemoryReport {
     NX_SUPPORTED.store(nx_enabled, Ordering::Relaxed);
 
     let cr3_phys = unsafe { skyhawk_read_cr3() } & PHYS_ADDR_MASK;
+    KERNEL_CR3.store(cr3_phys, Ordering::Release);
 
     let allocator = match BitmapFrameAllocator::init_from_limine(hhdm_offset, mmap) {
         Some(a) => a,

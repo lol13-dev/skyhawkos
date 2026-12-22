@@ -79,7 +79,7 @@ impl eframe::App for SkyhawkInstallerApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("skyhawkOS A001")
+                        RichText::new("skyhawkOS A002")
                             .size(20.0)
                             .strong()
                             .color(TEXT_MAIN),
@@ -108,7 +108,7 @@ impl eframe::App for SkyhawkInstallerApp {
                 card_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("1. A001 PAYLOAD PREFLIGHT")
+                            RichText::new("1. A002 PAYLOAD PREFLIGHT")
                                 .size(13.0)
                                 .strong()
                                 .color(SKY_LIGHT),
@@ -218,7 +218,7 @@ impl eframe::App for SkyhawkInstallerApp {
                         let can_stage =
                             self.payload.all_ok() && !self.targets.is_empty();
                         let btn = egui::Button::new(
-                            RichText::new("Stage & Verify skyhawkOS A001")
+                            RichText::new("Stage & Verify skyhawkOS A002")
                                 .size(13.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -298,7 +298,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "skyhawkOS A001 Setup",
+        "skyhawkOS A002 Setup",
         options,
         Box::new(|cc| Ok(Box::new(SkyhawkInstallerApp::new(cc)))),
     )

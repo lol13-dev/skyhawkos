@@ -156,7 +156,7 @@ void     skyhawk_stac(void);
 void     skyhawk_clac(void);
 
 void     skyhawk_syscall_entry(void);
-uint64_t skyhawk_run_ring3(uint64_t user_rip, uint64_t user_rsp, uint64_t kstack_top);
+uint64_t skyhawk_run_ring3(uint64_t user_rip, uint64_t user_rsp, uint64_t kstack_top, uint64_t user_cr3);
 [[noreturn]] void skyhawk_exit_ring3(uint64_t exit_code);
 
 /// Rust exception dispatcher invoked by skyhawk_isr_common.

@@ -1,13 +1,14 @@
-use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use core::ptr;
 use core::slice;
 
+use crate::arch::x86_64::gdt::ring0_stack_top;
 use crate::arch::x86_64::memory::{
-    alloc_zeroed_frame, free_frame, map_page, phys_to_virt, unmap_page, PageFlags, PAGE_SIZE,
+    alloc_zeroed_frame, free_frame, phys_to_virt, AddressSpace, PageFlags, PAGE_SIZE,
 };
+use crate::arch::x86_64::skyhawk_run_ring3;
 use crate::ffi_cpp::{skyhawk_rdmsr_safe, skyhawk_wrmsr_safe, SHIM_OK};
 
 use super::syscalls;
@@ -34,8 +35,19 @@ const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
-/// Default higher-half load base for kernel-sandbox PE32+ verification (PML4 index 320).
-pub const SANDBOX_IMAGE_BASE: u64 = 0xFFFF_A000_0000_0000;
+/// Lower-half user load base (offset +256 MiB from 0x140000000 to verify .reloc).
+pub const USER_PE_IMAGE_BASE: u64 = 0x0000_0001_5000_0000;
+/// Strict R-X Ring-3 page containing the entry trampoline and Win32 syscall thunks.
+const USER_WIN32_THUNK_VA: u64 = 0x0000_0080_0010_0000;
+/// Strict RW- NX Ring-3 page holding Teb64 and Peb64.
+const USER_TEB_PEB_VA: u64 = 0x0000_0080_0020_0000;
+/// 16 KiB RW- NX Ring-3 stack.
+const USER_PE_STACK_VA: u64 = 0x0000_0080_0030_0000;
+const USER_PE_STACK_PAGES: usize = 4;
+
+const THUNK_TABLE_OFFSET: usize = 0x100;
+const THUNK_STRIDE: usize = 0x20;
+const MAX_THUNKS: usize = (PAGE_SIZE - THUNK_TABLE_OFFSET) / THUNK_STRIDE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeLoadError {
@@ -99,56 +111,45 @@ pub struct LoadedPeImage {
     pub load_base: u64,
     pub preferred_base: u64,
     pub entry_point: u64,
+    pub cr3_phys: u64,
     pub size_of_image: usize,
     pub section_count: usize,
     pub relocs_applied: usize,
     pub imports_resolved: usize,
-    pub frames: Vec<u64>,
-    pub peb: Box<Peb64>,
-    pub teb: Box<Teb64>,
+    addr_space: Option<AddressSpace>,
 }
 
 impl LoadedPeImage {
-    /// Execute the PE32+ entry point under Microsoft x64 ABI with `IA32_GS_BASE` bound to `TEB`.
-    pub fn execute_win64_entry(&mut self) -> Result<u32, PeLoadError> {
-        let teb_addr = (&*self.teb as *const Teb64) as u64;
-        let peb_addr = (&*self.peb as *const Peb64) as u64;
-        self.teb.self_ptr = teb_addr;
-        self.teb.peb_ptr = peb_addr;
-
+    /// Execute the PE32+ image inside an isolated Ring-3 address space.
+    pub fn execute_ring3(&mut self) -> Result<u64, PeLoadError> {
         let mut saved_gs_base: u64 = 0;
-        // SAFETY: `MSR_IA32_GS_BASE` (0xC000_0101) is architectural on all x86_64 CPUs.
+        // SAFETY: IA32_GS_BASE is architectural on x86_64.
         unsafe {
             if skyhawk_rdmsr_safe(MSR_IA32_GS_BASE, &mut saved_gs_base) != SHIM_OK {
                 return Err(PeLoadError::GsBaseMsrFailed);
             }
-            if skyhawk_wrmsr_safe(MSR_IA32_GS_BASE, teb_addr) != SHIM_OK {
+            if skyhawk_wrmsr_safe(MSR_IA32_GS_BASE, USER_TEB_PEB_VA) != SHIM_OK {
                 return Err(PeLoadError::GsBaseMsrFailed);
             }
         }
 
-        // SAFETY: `self.entry_point` points to verified, relocated R-X Win64 PE32+ code.
-        let exit_code = unsafe {
-            let entry_fn: extern "win64" fn() -> u32 =
-                core::mem::transmute(self.entry_point as usize);
-            entry_fn()
+        let user_rsp = USER_PE_STACK_VA + (USER_PE_STACK_PAGES * PAGE_SIZE) as u64 - 16;
+        let kstack = ring0_stack_top();
+        // SAFETY: The private CR3 maps strict W^X PE sections and user-mode TEB/PEB/stack.
+        let raw_exit = unsafe {
+            skyhawk_run_ring3(USER_WIN32_THUNK_VA, user_rsp, kstack, self.cr3_phys)
         };
 
-        // Restore previous kernel GS_BASE cleanly after execution.
         unsafe {
             let _ = skyhawk_wrmsr_safe(MSR_IA32_GS_BASE, saved_gs_base);
         }
 
-        Ok(exit_code)
+        Ok(raw_exit)
     }
 
-    /// Unmap all VMM pages and return every physical frame back to the PMM.
+    /// Drop the private address space and reclaim all user frames and tables.
     pub fn unload(mut self) {
-        for (idx, phys) in self.frames.drain(..).enumerate() {
-            let virt = self.load_base + (idx * PAGE_SIZE) as u64;
-            let _ = unmap_page(virt);
-            free_frame(phys);
-        }
+        drop(self.addr_space.take());
     }
 }
 
@@ -279,28 +280,58 @@ fn free_all(frames: &mut Vec<u64>) {
     }
 }
 
-// ============================================================================
-// PE32+ Loader: Headers -> Sections -> .reloc -> IAT -> Strict W^X VMM Map
-// ============================================================================
+fn emit_win32_thunk(sys_nr: u32, args: usize) -> Vec<u8> {
+    let mut b = Vec::with_capacity(32);
+    b.push(0x57);
+    b.push(0x56);
+    if args >= 1 {
+        b.extend_from_slice(&[0x48, 0x89, 0xCF]);
+    }
+    if args >= 2 {
+        b.extend_from_slice(&[0x48, 0x89, 0xD6]);
+    }
+    if args >= 3 {
+        b.extend_from_slice(&[0x4C, 0x89, 0xC2]);
+    }
+    if args >= 4 {
+        b.extend_from_slice(&[0x4D, 0x89, 0xCA]);
+    }
+    if args >= 5 {
+        b.extend_from_slice(&[0x4C, 0x8B, 0x44, 0x24, 0x38]);
+    }
+    b.push(0xB8);
+    b.extend_from_slice(&sys_nr.to_le_bytes());
+    b.extend_from_slice(&[0x0F, 0x05]);
+    b.push(0x5E);
+    b.push(0x5F);
+    b.push(0xC3);
+    b
+}
 
-pub fn load_pe32_plus(
-    raw_pe: &[u8],
-    load_base: u64,
-    user_mode: bool,
-) -> Result<LoadedPeImage, PeLoadError> {
+fn emit_entry_trampoline(entry_point: u64) -> Vec<u8> {
+    let mut b = Vec::with_capacity(32);
+    b.extend_from_slice(&[0x48, 0x83, 0xEC, 0x20]);
+    b.extend_from_slice(&[0x48, 0xB8]);
+    b.extend_from_slice(&entry_point.to_le_bytes());
+    b.extend_from_slice(&[0xFF, 0xD0]);
+    b.extend_from_slice(&[0x89, 0xC7]);
+    b.extend_from_slice(&[0xB8, 0x3C, 0x00, 0x00, 0x00]);
+    b.extend_from_slice(&[0x0F, 0x05]);
+    b.extend_from_slice(&[0xEB, 0xFE]);
+    b
+}
+
+pub fn load_pe32_plus_ring3(raw_pe: &[u8], load_base: u64) -> Result<LoadedPeImage, PeLoadError> {
     if raw_pe.len() < 0x80 {
         return Err(PeLoadError::BufferTooSmall);
     }
     if read_u16(raw_pe, 0)? != DOS_MAGIC {
         return Err(PeLoadError::InvalidDosMagic);
     }
-
     let pe_off = read_u32(raw_pe, 0x3C)? as usize;
     if read_u32(raw_pe, pe_off)? != PE_SIGNATURE {
         return Err(PeLoadError::InvalidPeSignature);
     }
-
-    // COFF File Header (20 bytes at pe_off + 4)
     let coff_off = pe_off + 4;
     let machine = read_u16(raw_pe, coff_off)?;
     if machine != MACHINE_AMD64 {
@@ -308,8 +339,6 @@ pub fn load_pe32_plus(
     }
     let num_sections = read_u16(raw_pe, coff_off + 2)? as usize;
     let opt_header_size = read_u16(raw_pe, coff_off + 16)? as usize;
-
-    // PE32+ Optional Header (starts at coff_off + 20)
     let opt_off = coff_off + 20;
     let opt_magic = read_u16(raw_pe, opt_off)?;
     if opt_magic != OPT_MAGIC_PE32_PLUS {
@@ -322,7 +351,6 @@ pub fn load_pe32_plus(
     let size_of_headers = read_u32(raw_pe, opt_off + 60)? as usize;
     let num_data_dirs = read_u32(raw_pe, opt_off + 108)? as usize;
     let data_dir_off = opt_off + 112;
-
     let read_data_dir = |index: usize| -> Result<(usize, usize), PeLoadError> {
         if index >= num_data_dirs {
             return Ok((0, 0));
@@ -330,7 +358,6 @@ pub fn load_pe32_plus(
         let off = data_dir_off + index * 8;
         Ok((read_u32(raw_pe, off)? as usize, read_u32(raw_pe, off + 4)? as usize))
     };
-
     let (import_rva, import_size) = read_data_dir(DIR_IMPORT)?;
     let (reloc_rva, reloc_size) = read_data_dir(DIR_BASERELOC)?;
 
@@ -339,11 +366,12 @@ pub fn load_pe32_plus(
         return Err(PeLoadError::BufferTooSmall);
     }
 
-    // 1. Allocate zeroed physical frames & track per-page W^X protection flags.
+    let addr_space = AddressSpace::create().ok_or(PeLoadError::OutOfMemory)?;
+    let cr3_phys = addr_space.pml4_phys();
     let mut frames = Vec::with_capacity(num_pages);
     for _ in 0..num_pages {
         match alloc_zeroed_frame() {
-            Some(phys) => frames.push(phys),
+            Some(p) => frames.push(p),
             None => {
                 free_all(&mut frames);
                 return Err(PeLoadError::OutOfMemory);
@@ -351,21 +379,14 @@ pub fn load_pe32_plus(
         }
     }
 
-    let base_ro_flags = if user_mode {
-        PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXECUTE
-    } else {
-        PageFlags::PRESENT | PageFlags::NO_EXECUTE
-    };
-    let mut page_flags = vec![base_ro_flags; num_pages];
-
-    // 2. Copy PE headers into frame 0.
+    let mut page_flags =
+        vec![PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXECUTE; num_pages];
     let hdr_copy_len = size_of_headers.min(raw_pe.len()).min(num_pages * PAGE_SIZE);
     if let Err(e) = write_frames(&frames, 0, &raw_pe[..hdr_copy_len]) {
         free_all(&mut frames);
         return Err(e);
     }
 
-    // 3. Copy each section into its target RVA and record W^X page permissions.
     let sec_table_off = opt_off + opt_header_size;
     for i in 0..num_sections {
         let s_off = sec_table_off + i * 40;
@@ -373,47 +394,34 @@ pub fn load_pe32_plus(
             free_all(&mut frames);
             return Err(PeLoadError::InvalidSectionTable);
         }
-
         let virtual_size = read_u32(raw_pe, s_off + 8)? as usize;
         let virtual_addr = read_u32(raw_pe, s_off + 12)? as usize;
         let raw_size = read_u32(raw_pe, s_off + 16)? as usize;
         let raw_ptr = read_u32(raw_pe, s_off + 20)? as usize;
         let characteristics = read_u32(raw_pe, s_off + 36)?;
-
         if raw_size > 0 {
-            let src_end = raw_ptr
-                .checked_add(raw_size)
-                .ok_or(PeLoadError::InvalidSectionTable)?;
-            let src = raw_pe
-                .get(raw_ptr..src_end)
-                .ok_or(PeLoadError::InvalidSectionTable)?;
+            let src_end = raw_ptr.checked_add(raw_size).ok_or(PeLoadError::InvalidSectionTable)?;
+            let src = raw_pe.get(raw_ptr..src_end).ok_or(PeLoadError::InvalidSectionTable)?;
             if let Err(e) = write_frames(&frames, virtual_addr, src) {
                 free_all(&mut frames);
                 return Err(e);
             }
         }
-
         let span = virtual_size.max(raw_size);
         let first_page = virtual_addr / PAGE_SIZE;
         let last_page = (virtual_addr + span + PAGE_SIZE - 1) / PAGE_SIZE;
-
-        let mut flags = PageFlags::PRESENT;
-        if user_mode {
-            flags |= PageFlags::USER;
-        }
+        let mut flags = PageFlags::PRESENT | PageFlags::USER;
         if (characteristics & IMAGE_SCN_MEM_WRITE) != 0 {
             flags |= PageFlags::WRITABLE;
         }
         if (characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 {
             flags |= PageFlags::NO_EXECUTE;
         }
-
         for p in first_page..last_page.min(num_pages) {
             page_flags[p] = flags;
         }
     }
 
-    // 4. Apply .reloc (Base Relocation Table) if load_base != preferred_base.
     let delta = load_base.wrapping_sub(preferred_base);
     let mut relocs_applied = 0usize;
     if delta != 0 && reloc_rva != 0 && reloc_size >= 8 {
@@ -448,8 +456,21 @@ pub fn load_pe32_plus(
         }
     }
 
-    // 5. Resolve Import Directory Table (IAT patching against kernel32.dll / ntdll.dll shims).
+    let thunk_phys = match alloc_zeroed_frame() {
+        Some(p) => p,
+        None => {
+            free_all(&mut frames);
+            return Err(PeLoadError::OutOfMemory);
+        }
+    };
+    let entry_point = load_base.wrapping_add(entry_rva);
+    let entry_stub = emit_entry_trampoline(entry_point);
+    unsafe {
+        ptr::copy_nonoverlapping(entry_stub.as_ptr(), phys_to_virt(thunk_phys), entry_stub.len());
+    }
+
     let mut imports_resolved = 0usize;
+    let mut next_thunk = 0usize;
     if import_rva != 0 && import_size >= 20 {
         let mut desc_off = import_rva;
         loop {
@@ -459,10 +480,8 @@ pub fn load_pe32_plus(
             if ilt_rva == 0 && name_rva == 0 && iat_rva == 0 {
                 break;
             }
-
             let dll_bytes = read_frame_cstr(&frames, name_rva)?;
             let dll_name = core::str::from_utf8(&dll_bytes).map_err(|_| PeLoadError::UnresolvedImport)?;
-
             let lookup_base = if ilt_rva != 0 { ilt_rva } else { iat_rva };
             let mut thunk_idx = 0usize;
             loop {
@@ -470,88 +489,132 @@ pub fn load_pe32_plus(
                 if thunk == 0 {
                     break;
                 }
-                // Ordinal imports (bit 63 set) are rejected cleanly in A001.
-                if (thunk & (1u64 << 63)) != 0 {
+                if (thunk & (1u64 << 63)) != 0 || next_thunk >= MAX_THUNKS {
+                    free_frame(thunk_phys);
                     free_all(&mut frames);
                     return Err(PeLoadError::UnresolvedImport);
                 }
-
-                // IMAGE_IMPORT_BY_NAME: 2-byte Hint followed by null-terminated ASCII name.
                 let sym_rva = (thunk as usize) + 2;
                 let sym_bytes = read_frame_cstr(&frames, sym_rva)?;
                 let sym_name =
                     core::str::from_utf8(&sym_bytes).map_err(|_| PeLoadError::UnresolvedImport)?;
-
-                let Some(fn_addr) = syscalls::resolve_import(dll_name, sym_name) else {
+                let Some((sys_nr, arg_count)) =
+                    syscalls::resolve_import_syscall(dll_name, sym_name)
+                else {
+                    free_frame(thunk_phys);
                     free_all(&mut frames);
                     return Err(PeLoadError::UnresolvedImport);
                 };
-
-                write_frame_u64(&frames, iat_rva + thunk_idx * 8, fn_addr)?;
+                let slot_off = THUNK_TABLE_OFFSET + next_thunk * THUNK_STRIDE;
+                let stub = emit_win32_thunk(sys_nr, arg_count);
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        stub.as_ptr(),
+                        phys_to_virt(thunk_phys).add(slot_off),
+                        stub.len(),
+                    );
+                }
+                let thunk_va = USER_WIN32_THUNK_VA + slot_off as u64;
+                write_frame_u64(&frames, iat_rva + thunk_idx * 8, thunk_va)?;
+                next_thunk += 1;
                 imports_resolved += 1;
                 thunk_idx += 1;
             }
-
             desc_off += 20;
         }
     }
 
-    // 6. Map all frames into the active 4-level VMM with strict per-section W^X permissions.
-    for (idx, (&phys, &flags)) in frames.iter().zip(page_flags.iter()).enumerate() {
+    for idx in 0..num_pages {
         let virt = load_base + (idx * PAGE_SIZE) as u64;
-        if map_page(virt, phys, flags).is_err() {
-            for undo in 0..idx {
-                let _ = unmap_page(load_base + (undo * PAGE_SIZE) as u64);
-            }
-            free_all(&mut frames);
+        let phys = frames[idx];
+        if addr_space.map_page(virt, phys, page_flags[idx]).is_err() {
+            let mut unmapped = frames.split_off(idx);
+            free_all(&mut unmapped);
+            free_frame(thunk_phys);
+            return Err(PeLoadError::VmmMapFailed);
+        }
+    }
+    frames.clear();
+
+    if addr_space
+        .map_page(
+            USER_WIN32_THUNK_VA,
+            thunk_phys,
+            PageFlags::PRESENT | PageFlags::USER,
+        )
+        .is_err()
+    {
+        free_frame(thunk_phys);
+        return Err(PeLoadError::VmmMapFailed);
+    }
+
+    let teb_peb_phys = alloc_zeroed_frame().ok_or(PeLoadError::OutOfMemory)?;
+    unsafe {
+        let base_ptr = phys_to_virt(teb_peb_phys);
+        (base_ptr.add(0x200) as *mut Peb64).write(Peb64 {
+            inherited_address_space: 0,
+            read_image_file_exec_options: 0,
+            being_debugged: 0,
+            bit_field: 0,
+            _pad0: 0,
+            mutant: 0,
+            image_base_address: load_base,
+            ldr: 0,
+            process_parameters: 0,
+            sub_system_data: 0,
+            process_heap: syscalls::win32_get_process_heap(),
+        });
+        (base_ptr as *mut Teb64).write(Teb64 {
+            exception_list: u64::MAX,
+            stack_base: USER_PE_STACK_VA + (USER_PE_STACK_PAGES * PAGE_SIZE) as u64,
+            stack_limit: USER_PE_STACK_VA,
+            sub_system_tib: 0,
+            fiber_data: 0,
+            arbitrary_user_pointer: 0,
+            self_ptr: USER_TEB_PEB_VA,
+            environment_pointer: 0,
+            unique_process: syscalls::win32_get_current_process_id() as u64,
+            unique_thread: syscalls::win32_get_current_thread_id() as u64,
+            active_rpc_handle: 0,
+            tls_array_ptr: 0,
+            peb_ptr: USER_TEB_PEB_VA + 0x200,
+            last_error_value: 0,
+            _pad: 0,
+        });
+    }
+    if addr_space
+        .map_page(
+            USER_TEB_PEB_VA,
+            teb_peb_phys,
+            PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE | PageFlags::NO_EXECUTE,
+        )
+        .is_err()
+    {
+        free_frame(teb_peb_phys);
+        return Err(PeLoadError::VmmMapFailed);
+    }
+
+    let stack_flags =
+        PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE | PageFlags::NO_EXECUTE;
+    for i in 0..USER_PE_STACK_PAGES {
+        let sp = alloc_zeroed_frame().ok_or(PeLoadError::OutOfMemory)?;
+        let sv = USER_PE_STACK_VA + (i * PAGE_SIZE) as u64;
+        if addr_space.map_page(sv, sp, stack_flags).is_err() {
+            free_frame(sp);
             return Err(PeLoadError::VmmMapFailed);
         }
     }
 
-    // 7. Build Windows x64 PEB + TEB structures (bound to GS_BASE during execution).
-    let peb = Box::new(Peb64 {
-        inherited_address_space: 0,
-        read_image_file_exec_options: 0,
-        being_debugged: 0,
-        bit_field: 0,
-        _pad0: 0,
-        mutant: 0,
-        image_base_address: load_base,
-        ldr: 0,
-        process_parameters: 0,
-        sub_system_data: 0,
-        process_heap: syscalls::win32_get_process_heap(),
-    });
-
-    let teb = Box::new(Teb64 {
-        exception_list: u64::MAX,
-        stack_base: 0,
-        stack_limit: 0,
-        sub_system_tib: 0,
-        fiber_data: 0,
-        arbitrary_user_pointer: 0,
-        self_ptr: 0,
-        environment_pointer: 0,
-        unique_process: syscalls::win32_get_current_process_id() as u64,
-        unique_thread: syscalls::win32_get_current_thread_id() as u64,
-        active_rpc_handle: 0,
-        tls_array_ptr: 0,
-        peb_ptr: 0,
-        last_error_value: 0,
-        _pad: 0,
-    });
-
     Ok(LoadedPeImage {
         load_base,
         preferred_base,
-        entry_point: load_base.wrapping_add(entry_rva),
+        entry_point,
+        cr3_phys,
         size_of_image,
         section_count: num_sections,
         relocs_applied,
         imports_resolved,
-        frames,
-        peb,
-        teb,
+        addr_space: Some(addr_space),
     })
 }
 

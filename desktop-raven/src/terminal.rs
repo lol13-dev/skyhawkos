@@ -57,11 +57,11 @@ impl RavenTerminal {
         };
 
         term.push_line(
-            "skyhawk-sh A001 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
+            "skyhawk-sh A002 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
             Rgb::SKY_BLUE,
         );
         term.push_line(
-            "Type 'help' for commands: cpu | mem | prexure eco|bal|perf | exe | uptime | clear",
+            "Type 'help' for commands: cpu | mem | prexure | sec | ring3 | exe | uptime | clear",
             Rgb::TEXT_MUTED,
         );
         term
@@ -114,11 +114,13 @@ impl RavenTerminal {
 
     /// Tab-complete known shell commands.
     pub fn tab_complete(&mut self) {
-        const COMMANDS: [&str; 8] = [
+        const COMMANDS: [&str; 10] = [
             "help",
             "cpu",
             "mem",
             "prexure ",
+            "sec",
+            "ring3",
             "exe",
             "uptime",
             "ver",
@@ -171,7 +173,7 @@ impl RavenTerminal {
         canvas.draw_text(
             self.x + PAD_X,
             self.y + 9,
-            "> RAVEN TERMINAL // skyhawk-sh A001",
+            "> RAVEN TERMINAL // skyhawk-sh A002",
             1,
             Rgb::SKY_BLUE,
         );

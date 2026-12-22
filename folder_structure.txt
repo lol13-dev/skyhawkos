@@ -1,0 +1,48 @@
+skyhawkOS/
+├── README.md                         # Project overview, mission, and Spencer + Gemini 4 Helium/Neon credits
+├── LICENSE                           # MIT or GPL-3.0 open-source license
+├── Makefile                          # Master build orchestration (builds kernel, ISO, and skyhawk-setup.exe)
+├── limine.conf                       # Limine UEFI/BIOS boot config (GOP framebuffer + initrd module)
+│
+├── kernel/                           # [90% Rust #![no_std] + 10% Freestanding C++23 Bare-Metal Kernel]
+│   ├── Cargo.toml                    # Dependencies: limine, x86_64, bitflags, zerocopy, linked_list_allocator
+│   ├── build.rs                      # Compiles 10% C++23 files (-ffreestanding -mno-red-zone) via `cc` crate
+│   ├── linker-x86_64.ld              # Higher-half kernel linker script (-2GB memory model)
+│   └── src/
+│       ├── main.rs                   # kmain(): Limine handshake, subsystem init, enters Raven UI + PreXure loop
+│       ├── serial.rs                 # COM1 (0x3F8) early panic & debug logger for QEMU (-serial stdio)
+│       ├── arch/x86_64/              # [Rust] GDT, IDT, APIC timer, 4-level page-table VMM, context switch
+│       │   ├── mod.rs
+│       │   ├── gdt.rs
+│       │   ├── idt.rs
+│       │   └── memory.rs
+│       ├── power/                    # [Rust] Built-in PreXure Silicon Governor (targets ~8.5W / 6.5-8.5h battery)
+│       │   ├── mod.rs
+│       │   ├── prexure.rs            # Closed-loop governor (MSR 0x610 PL1=4.5W, MSR 0x150 UV, HWP EPP)
+│       │   └── applesmc.rs           # AppleSMC I/O port (0x300/0x304) parser (PSTR, PCPC, PCPG, B0FC, F0Tg)
+│       ├── win32_abi/                # [Rust] Lightweight .exe Compatibility Subsystem
+│       │   ├── mod.rs
+│       │   ├── pe_loader.rs          # PE32+ (.exe) section mapper, .reloc patcher, TEB/PEB (GS_BASE) setup
+│       │   └── syscalls.rs           # Core kernel32.dll / ntdll.dll ABI shims for portable CLI/GUI .exe apps
+│       └── ffi_cpp/                  # [10% C++23 Freestanding Hardware Shim]
+│           ├── hardware_shim.hpp     # extern "C" ABI boundary declarations
+│           ├── cpu_trampoline.cpp    # Low-level CR3, FXSAVE/XSAVE, and interrupt stub glue
+│           └── msr_voltageshift.cpp  # Direct VoltageShift-style MSR 0x610 / 0x150 bit-packing routines
+│
+├── desktop-raven/                    # [Rust #![no_std] Linux-Like Desktop UI — "Raven" Edition]
+│   ├── Cargo.toml                    # Dependencies: embedded-graphics, tiny-skia
+│   └── src/
+│       ├── lib.rs                    # Window manager, tiling/floating compositor, event loop
+│       ├── theme_raven.rs            # Sky Blue (#38BDF8) -> Obsidian Black (#090D16) gradient shaders & Raven logo
+│       ├── topbar.rs                 # Linux-style status panel (live PreXure watts, battery hours, CPU freq)
+│       └── terminal.rs               # Built-in lightweight Raven terminal & app launcher
+│
+├── installer-win32/                  # [Windows .exe Boot-Bridge Installer: skyhawk-setup.exe]
+│   ├── Cargo.toml                    # Dependencies: eframe / egui, windows-sys
+│   └── src/
+│       ├── main.rs                   # Sky Blue + Black Raven installer GUI wizard
+│       └── boot_bridge.rs            # Creates C:\skyhawkOS\skyhawk.img, copies BOOTX64.EFI, registers UEFI/BCD entry
+│
+└── build/                            # Output artifacts (gitignored)
+    ├── skyhawkOS-A001.iso            # Bootable UEFI + BIOS ISO for QEMU and USB-C MacBook testing
+    └── skyhawk-setup-A001.exe        # One-click Windows installer executable

@@ -1,0 +1,15 @@
+# COMPILED Rust / C++23 build outputs
+**/target/
+
+# Generated ISO, Windows installer staging, and cloned Limine repo
+build/
+
+# Standalone binary images (publish these via GitHub Releases instead)
+*.iso
+*.exe
+*.img
+
+# Editor & OS junk
+.DS_Store
+Thumbs.db
+*.swp

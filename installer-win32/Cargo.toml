@@ -1,0 +1,13 @@
+[package]
+name = "skyhawk-setup"
+version = "0.1.0-alpha.1"
+edition = "2021"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = "symbols"

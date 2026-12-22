@@ -1,0 +1,1193 @@
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod arch;
+mod drivers;
+mod power;
+mod serial;
+mod win32_abi;
+
+use core::fmt::{self, Write};
+use core::panic::PanicInfo;
+use limine::memory_map::EntryType;
+use limine::request::{
+    FramebufferRequest, HhdmRequest, MemoryMapRequest, RequestsEndMarker, RequestsStartMarker,
+};
+use limine::BaseRevision;
+
+// ============================================================================
+// Limine Boot Protocol Requests (bound to .limine_requests in linker-x86_64.ld)
+// ============================================================================
+
+#[used]
+#[link_section = ".requests_start_marker"]
+static _START_MARKER: RequestsStartMarker = RequestsStartMarker::new();
+
+#[used]
+#[link_section = ".requests"]
+static BASE_REVISION: BaseRevision = BaseRevision::new();
+
+#[used]
+#[link_section = ".requests"]
+static FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static MEMORY_MAP_REQUEST: MemoryMapRequest = MemoryMapRequest::new();
+
+#[used]
+#[link_section = ".requests_end_marker"]
+static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
+
+// ============================================================================
+// 10% Freestanding C++23 Hardware Shim FFI (matches ffi_cpp/hardware_shim.hpp)
+// ============================================================================
+
+#[allow(dead_code)]
+pub mod ffi_cpp {
+    pub const SHIM_OK: i32 = 0;
+    pub const SHIM_ERR_UNSUPPORTED_CPU: i32 = -1;
+    pub const SHIM_ERR_HYPERVISOR_BLOCKED: i32 = -2;
+    pub const SHIM_ERR_MSR_LOCKED: i32 = -3;
+    pub const SHIM_ERR_OUT_OF_RANGE: i32 = -4;
+    pub const SHIM_ERR_MAILBOX_BUSY: i32 = -5;
+    pub const SHIM_ERR_NULL_PTR: i32 = -6;
+
+    pub const PLANE_CPU_CORE: u8 = 0;
+    pub const PLANE_INTEL_GPU: u8 = 1;
+    pub const PLANE_CPU_CACHE: u8 = 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct CpuIdentity {
+        pub vendor: [u8; 13],
+        pub _pad0: [u8; 3],
+        pub max_basic_leaf: u32,
+        pub family: u32,
+        pub model: u32,
+        pub stepping: u32,
+        pub base_mhz: u32,
+        pub max_mhz: u32,
+        pub is_intel: u8,
+        pub has_msr: u8,
+        pub has_hwp: u8,
+        pub is_hypervisor: u8,
+    }
+
+    impl Default for CpuIdentity {
+        fn default() -> Self {
+            Self {
+                vendor: [0; 13],
+                _pad0: [0; 3],
+                max_basic_leaf: 0,
+                family: 0,
+                model: 0,
+                stepping: 0,
+                base_mhz: 0,
+                max_mhz: 0,
+                is_intel: 0,
+                has_msr: 0,
+                has_hwp: 0,
+                is_hypervisor: 0,
+            }
+        }
+    }
+
+    impl CpuIdentity {
+        pub fn vendor_str(&self) -> &str {
+            let len = self.vendor.iter().position(|&b| b == 0).unwrap_or(12);
+            core::str::from_utf8(&self.vendor[..len]).unwrap_or("Unknown")
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct RaplStatus {
+        pub supported: u8,
+        pub locked: u8,
+        pub pl1_enabled: u8,
+        pub pl1_clamped: u8,
+        pub pl2_enabled: u8,
+        pub pl2_clamped: u8,
+        pub power_unit_shift: u8,
+        pub energy_unit_shift: u8,
+        pub pl1_mw: u32,
+        pub pl2_mw: u32,
+        pub tdp_mw: u32,
+        pub energy_raw: u32,
+    }
+
+    extern "C" {
+        pub fn skyhawk_cpu_probe(out: *mut CpuIdentity) -> i32;
+        pub fn skyhawk_rdmsr_safe(msr: u32, out_value: *mut u64) -> i32;
+        pub fn skyhawk_wrmsr_safe(msr: u32, value: u64) -> i32;
+        pub fn skyhawk_rapl_read(out: *mut RaplStatus) -> i32;
+        pub fn skyhawk_rapl_clamp(pl1_mw: u32, pl2_mw: u32, enable_clamp: u8) -> i32;
+        pub fn skyhawk_oc_read_voltage_mv(plane: u8, out_mv: *mut i16) -> i32;
+        pub fn skyhawk_oc_set_voltage_mv(plane: u8, offset_mv: i16) -> i32;
+    }
+}
+
+// ============================================================================
+// Stack-Allocated String Formatter (Zero Heap Allocations for A001 Boot)
+// ============================================================================
+
+struct StackStr<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackStr<N> {
+    const fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Write for StackStr<N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = N.saturating_sub(self.len);
+        let copy_len = bytes.len().min(avail);
+        self.buf[self.len..self.len + copy_len].copy_from_slice(&bytes[..copy_len]);
+        self.len += copy_len;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// "Raven" GOP Framebuffer Renderer (Sky Blue #38BDF8 -> Obsidian #090D16)
+// ============================================================================
+
+#[derive(Clone, Copy)]
+struct Rgb {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+impl Rgb {
+    const SKY_BLUE: Self = Self { r: 0x38, g: 0xBD, b: 0xF8 }; // #38BDF8
+    const OBSIDIAN: Self = Self { r: 0x09, g: 0x0D, b: 0x16 }; // #090D16
+    const GLASS_DARK: Self = Self { r: 0x0B, g: 0x11, b: 0x1E };
+    const TEXT_PRIMARY: Self = Self { r: 0xF1, g: 0xF5, b: 0xF9 };
+    const TEXT_MUTED: Self = Self { r: 0x94, g: 0xA3, b: 0xB8 };
+    const EMERALD: Self = Self { r: 0x34, g: 0xD3, b: 0x99 };
+    const AMBER: Self = Self { r: 0xFB, g: 0xBF, b: 0x24 };
+
+    #[inline]
+    fn lerp(a: Self, b: Self, num: u32, den: u32) -> Self {
+        if den == 0 {
+            return a;
+        }
+        let t = num.min(den);
+        let inv = den - t;
+        Self {
+            r: ((a.r as u32 * inv + b.r as u32 * t) / den) as u8,
+            g: ((a.g as u32 * inv + b.g as u32 * t) / den) as u8,
+            b: ((a.b as u32 * inv + b.b as u32 * t) / den) as u8,
+        }
+    }
+
+    #[inline]
+    fn blend(bg: Self, fg: Self, alpha: u8) -> Self {
+        let a = alpha as u32;
+        let inv = 255 - a;
+        Self {
+            r: ((fg.r as u32 * a + bg.r as u32 * inv) / 255) as u8,
+            g: ((fg.g as u32 * a + bg.g as u32 * inv) / 255) as u8,
+            b: ((fg.b as u32 * a + bg.b as u32 * inv) / 255) as u8,
+        }
+    }
+}
+
+struct RavenCanvas {
+    base: *mut u8,
+    width: usize,
+    height: usize,
+    pitch: usize,
+    bpp: usize,
+    r_shift: u8,
+    g_shift: u8,
+    b_shift: u8,
+}
+
+impl RavenCanvas {
+    fn from_limine(fb: &limine::framebuffer::Framebuffer<'_>) -> Self {
+        Self {
+            base: fb.addr(),
+            width: fb.width() as usize,
+            height: fb.height() as usize,
+            pitch: fb.pitch() as usize,
+            bpp: (fb.bpp() as usize) / 8,
+            r_shift: fb.red_mask_shift(),
+            g_shift: fb.green_mask_shift(),
+            b_shift: fb.blue_mask_shift(),
+        }
+    }
+
+    #[inline]
+    fn pack(&self, c: Rgb) -> u32 {
+        ((c.r as u32) << self.r_shift)
+            | ((c.g as u32) << self.g_shift)
+            | ((c.b as u32) << self.b_shift)
+    }
+
+    #[inline]
+    fn unpack(&self, raw: u32) -> Rgb {
+        Rgb {
+            r: ((raw >> self.r_shift) & 0xFF) as u8,
+            g: ((raw >> self.g_shift) & 0xFF) as u8,
+            b: ((raw >> self.b_shift) & 0xFF) as u8,
+        }
+    }
+
+    #[inline]
+    fn put_pixel(&mut self, x: usize, y: usize, color: Rgb) {
+        if x >= self.width || y >= self.height || self.bpp < 3 {
+            return;
+        }
+        let offset = y * self.pitch + x * self.bpp;
+        let packed = self.pack(color);
+        // SAFETY: (x, y) is bounds-checked against Limine GOP framebuffer dimensions.
+        unsafe {
+            let ptr = self.base.add(offset);
+            if self.bpp == 4 {
+                *(ptr as *mut u32) = packed;
+            } else {
+                ptr.write_volatile((packed & 0xFF) as u8);
+                ptr.add(1).write_volatile(((packed >> 8) & 0xFF) as u8);
+                ptr.add(2).write_volatile(((packed >> 16) & 0xFF) as u8);
+            }
+        }
+    }
+
+    #[inline]
+    fn get_pixel(&self, x: usize, y: usize) -> Rgb {
+        if x >= self.width || y >= self.height || self.bpp < 3 {
+            return Rgb::OBSIDIAN;
+        }
+        let offset = y * self.pitch + x * self.bpp;
+        // SAFETY: (x, y) is bounds-checked against Limine GOP framebuffer dimensions.
+        unsafe {
+            let ptr = self.base.add(offset);
+            let raw = if self.bpp == 4 {
+                *(ptr as *const u32)
+            } else {
+                (ptr.read_volatile() as u32)
+                    | ((ptr.add(1).read_volatile() as u32) << 8)
+                    | ((ptr.add(2).read_volatile() as u32) << 16)
+            };
+            self.unpack(raw)
+        }
+    }
+
+    #[inline]
+    fn blend_pixel(&mut self, x: usize, y: usize, fg: Rgb, alpha: u8) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let bg = self.get_pixel(x, y);
+        self.put_pixel(x, y, Rgb::blend(bg, fg, alpha));
+    }
+
+    fn fill_rect_alpha(&mut self, x: usize, y: usize, w: usize, h: usize, color: Rgb, alpha: u8) {
+        let x_end = (x + w).min(self.width);
+        let y_end = (y + h).min(self.height);
+        for py in y..y_end {
+            for px in x..x_end {
+                if alpha == 255 {
+                    self.put_pixel(px, py, color);
+                } else {
+                    self.blend_pixel(px, py, color, alpha);
+                }
+            }
+        }
+    }
+
+    fn draw_hline(&mut self, x: usize, y: usize, w: usize, color: Rgb, alpha: u8) {
+        self.fill_rect_alpha(x, y, w, 1, color, alpha);
+    }
+
+    fn draw_rect_border(&mut self, x: usize, y: usize, w: usize, h: usize, color: Rgb, alpha: u8) {
+        if w < 2 || h < 2 {
+            return;
+        }
+        self.fill_rect_alpha(x, y, w, 1, color, alpha);
+        self.fill_rect_alpha(x, y + h - 1, w, 1, color, alpha);
+        self.fill_rect_alpha(x, y + 1, 1, h - 2, color, alpha);
+        self.fill_rect_alpha(x + w - 1, y + 1, 1, h - 2, color, alpha);
+    }
+
+    /// Render signature Sky Blue (#38BDF8) -> Obsidian Black (#090D16) diagonal gradient wallpaper.
+    fn draw_raven_wallpaper(&mut self) {
+        let max_diag = (self.width + self.height).max(1) as u32;
+        for y in 0..self.height {
+            let y_term = (y as u32) * 3;
+            for x in 0..self.width {
+                // Weighted top-right Sky Blue glow fading smoothly into deep Obsidian Black
+                let x_inv = (self.width - 1 - x) as u32;
+                let dist = y_term + x_inv;
+                let scaled = (dist * 100) / (max_diag * 2);
+                // Smooth ease-out curve in integer space
+                let t = scaled.min(100);
+                let curve = (t * (200 - t)) / 100; // 0..100
+                let color = Rgb::lerp(Rgb::SKY_BLUE, Rgb::OBSIDIAN, curve, 100);
+                self.put_pixel(x, y, color);
+            }
+        }
+    }
+
+    /// Draw the geometric "Raven" wings/beak silhouette emblem at arbitrary integer scale.
+    fn draw_raven_emblem(&mut self, ox: usize, oy: usize, scale: usize, color: Rgb, alpha: u8) {
+        // 16x12 geometric Raven wings & crest bitmap (1 = lit pixel)
+        const RAVEN_ICON: [u16; 12] = [
+            0b0000_0011_1100_0000,
+            0b0000_0111_1110_0000,
+            0b0000_1111_0111_0000,
+            0b0001_1111_1111_1100,
+            0b0011_1111_1110_0000,
+            0b0111_1111_1100_0000,
+            0b1111_1111_1000_0000,
+            0b0111_1111_0000_0000,
+            0b0011_1110_0000_0000,
+            0b0001_1100_1100_0000,
+            0b0000_1001_1110_0000,
+            0b0000_0011_0011_0000,
+        ];
+
+        for (row_idx, &bits) in RAVEN_ICON.iter().enumerate() {
+            for col in 0..16usize {
+                if (bits & (1u16 << (15 - col))) != 0 {
+                    self.fill_rect_alpha(
+                        ox + col * scale,
+                        oy + row_idx * scale,
+                        scale,
+                        scale,
+                        color,
+                        alpha,
+                    );
+                }
+            }
+        }
+    }
+
+    fn draw_char(&mut self, x: usize, y: usize, ch: char, scale: usize, color: Rgb) {
+        let glyph = glyph_5x7(ch);
+        for (row, &bits) in glyph.iter().enumerate() {
+            for col in 0..5usize {
+                if (bits & (1 << (4 - col))) != 0 {
+                    self.fill_rect_alpha(
+                        x + col * scale,
+                        y + row * scale,
+                        scale,
+                        scale,
+                        color,
+                        255,
+                    );
+                }
+            }
+        }
+    }
+
+    fn draw_text(&mut self, x: usize, y: usize, text: &str, scale: usize, color: Rgb) {
+        let advance = 6 * scale;
+        let mut cx = x;
+        for ch in text.chars() {
+            if cx + advance > self.width {
+                break;
+            }
+            self.draw_char(cx, y, ch, scale, color);
+            cx += advance;
+        }
+    }
+
+    fn text_width(text: &str, scale: usize) -> usize {
+        text.chars().count() * 6 * scale
+    }
+}
+
+// ============================================================================
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A001)
+// ============================================================================
+
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
+        'b' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E],
+        'c' => [0x00, 0x00, 0x0E, 0x11, 0x10, 0x11, 0x0E],
+        'd' => [0x01, 0x01, 0x0F, 0x11, 0x11, 0x11, 0x0F],
+        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
+        'f' => [0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08],
+        'g' => [0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x0E],
+        'h' => [0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x11],
+        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
+        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
+        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
+        'n' => [0x00, 0x00, 0x1E, 0x11, 0x11, 0x11, 0x11],
+        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
+        'p' => [0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10],
+        'q' => [0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x01],
+        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
+        's' => [0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E],
+        't' => [0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06],
+        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
+        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
+        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
+        'y' => [0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+        ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '~' => [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '#' => [0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        ';' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08],
+        '>' => [0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10],
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        _ => [0x0E, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04],
+    }
+}
+
+// ============================================================================
+// Boot Telemetry Aggregation & Kernel Entry Point (kmain)
+// ============================================================================
+
+struct BootTelemetry {
+    hhdm_offset: u64,
+    usable_ram_mb: u64,
+    idt_verified: bool,
+    mem: arch::x86_64::memory::MemoryReport,
+    cpu: ffi_cpp::CpuIdentity,
+    power: power::PowerSnapshot,
+    win32: win32_abi::Win32AbiReport,
+}
+
+fn collect_telemetry(
+    idt_verified: bool,
+    mem: arch::x86_64::memory::MemoryReport,
+    win32: win32_abi::Win32AbiReport,
+) -> BootTelemetry {
+    let hhdm_offset = HHDM_REQUEST
+        .get_response()
+        .map(|r| r.offset())
+        .unwrap_or(0);
+
+    let mut usable_bytes: u64 = 0;
+    if let Some(mmap) = MEMORY_MAP_REQUEST.get_response() {
+        for entry in mmap.entries() {
+            if entry.entry_type == EntryType::USABLE {
+                usable_bytes = usable_bytes.saturating_add(entry.length);
+            }
+        }
+    }
+
+    let mut cpu = ffi_cpp::CpuIdentity::default();
+    // SAFETY: `cpu` is a valid stack-allocated repr(C) struct.
+    unsafe {
+        let _ = ffi_cpp::skyhawk_cpu_probe(&mut cpu);
+    }
+
+    let power = power::init(&cpu);
+
+    BootTelemetry {
+        hhdm_offset,
+        usable_ram_mb: usable_bytes / (1024 * 1024),
+        idt_verified,
+        mem,
+        cpu,
+        power,
+        win32,
+    }
+}
+
+fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
+    // 1. Signature Sky Blue (#38BDF8) -> Obsidian Black (#090D16) gradient wallpaper
+    canvas.draw_raven_wallpaper();
+
+    // 2. Subtle geometric Raven watermark in the lower-right backdrop
+    let wm_scale = (canvas.width / 96).clamp(6, 14);
+    let wm_w = 16 * wm_scale;
+    let wm_h = 12 * wm_scale;
+    let wm_x = canvas.width.saturating_sub(wm_w + 48);
+    let wm_y = canvas.height.saturating_sub(wm_h + 48);
+    canvas.draw_raven_emblem(wm_x, wm_y, wm_scale, Rgb::SKY_BLUE, 28);
+
+    // 3. Top Linux-style glass-dark status bar
+    let bar_h = 34usize;
+    canvas.fill_rect_alpha(0, 0, canvas.width, bar_h, Rgb::GLASS_DARK, 224);
+    canvas.draw_hline(0, bar_h - 1, canvas.width, Rgb::SKY_BLUE, 140);
+
+    // Top-left: Raven icon + OS version branding
+    canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
+    canvas.draw_text(38, 10, "skyhawkOS A001", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
+
+    // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
+    let mut right_bar = StackStr::<128>::new();
+    let pstr_tenths_w = t.power.system_mw / 100;
+    let batt_tenths_h = t.power.battery_tenths_hours;
+
+    if t.cpu.base_mhz > 0 {
+        let _ = write!(
+            right_bar,
+            "PreXure: {}.{}W  |  BAT: ~{}.{}h  |  CPU: {}MHz{}",
+            pstr_tenths_w / 10,
+            pstr_tenths_w % 10,
+            batt_tenths_h / 10,
+            batt_tenths_h % 10,
+            t.cpu.base_mhz,
+            if t.cpu.has_hwp != 0 { " HWP" } else { "" }
+        );
+    } else {
+        let _ = write!(
+            right_bar,
+            "PreXure: {}.{}W  |  BAT: ~{}.{}h  |  CPU: {}",
+            pstr_tenths_w / 10,
+            pstr_tenths_w % 10,
+            batt_tenths_h / 10,
+            batt_tenths_h % 10,
+            if t.cpu.is_hypervisor != 0 { "QEMU-VM" } else { "ACTIVE" }
+        );
+    }
+
+    let r_w = RavenCanvas::text_width(right_bar.as_str(), 1);
+    let r_x = canvas.width.saturating_sub(r_w + 18);
+    canvas.draw_text(r_x, 13, right_bar.as_str(), 1, Rgb::TEXT_PRIMARY);
+
+    // 4. Glass-dark boot diagnostics card (centered-left)
+    let card_w = (canvas.width.saturating_sub(96)).min(680);
+    let card_h = 336usize;
+    let card_x = 48usize;
+    let card_y = bar_h + 44;
+
+    canvas.fill_rect_alpha(card_x, card_y, card_w, card_h, Rgb::GLASS_DARK, 212);
+    canvas.draw_rect_border(card_x, card_y, card_w, card_h, Rgb::SKY_BLUE, 150);
+    canvas.fill_rect_alpha(card_x + 1, card_y + 1, card_w - 2, 36, Rgb::OBSIDIAN, 230);
+    canvas.draw_hline(card_x + 1, card_y + 37, card_w - 2, Rgb::SKY_BLUE, 90);
+
+    // Card header
+    canvas.draw_raven_emblem(card_x + 14, card_y + 12, 1, Rgb::SKY_BLUE, 255);
+    canvas.draw_text(
+        card_x + 38,
+        card_y + 12,
+        "SKYHAWKOS A001 // GROUND-ZERO DIAGNOSTICS",
+        2,
+        Rgb::SKY_BLUE,
+    );
+
+    // Card body rows
+    let mut row_y = card_y + 54;
+    let lx = card_x + 20;
+    let line_step = 24usize;
+
+    let mut line = StackStr::<96>::new();
+
+    canvas.draw_text(
+        lx,
+        row_y,
+        "ARCHITECT : Spencer (Co-dev: Gemini 4 Helium & Neon)",
+        1,
+        Rgb::TEXT_PRIMARY,
+    );
+    row_y += line_step;
+
+    let _ = write!(
+        line,
+        "GOP VIDEO : {}x{} ({} bpp)  |  USABLE RAM: {} MB",
+        canvas.width,
+        canvas.height,
+        canvas.bpp * 8,
+        t.usable_ram_mb
+    );
+    canvas.draw_text(lx, row_y, line.as_str(), 1, Rgb::TEXT_PRIMARY);
+    row_y += line_step;
+
+    line = StackStr::new();
+    let _ = write!(line, "LIMINE HHDM: 0x{:016X}  [LONG MODE 64-BIT]", t.hhdm_offset);
+    canvas.draw_text(lx, row_y, line.as_str(), 1, Rgb::TEXT_MUTED);
+    row_y += line_step;
+
+    line = StackStr::new();
+    let _ = write!(
+        line,
+        "CPU PROBE : {} (Fam {} Mod {} Step {}) [{}]",
+        t.cpu.vendor_str(),
+        t.cpu.family,
+        t.cpu.model,
+        t.cpu.stepping,
+        if t.cpu.is_hypervisor != 0 {
+            "HYPERVISOR"
+        } else {
+            "BARE-METAL"
+        }
+    );
+    canvas.draw_text(lx, row_y, line.as_str(), 1, Rgb::TEXT_PRIMARY);
+    row_y += line_step;
+
+    line = StackStr::new();
+    let prexure_color = if t.power.prexure.rapl.supported != 0 {
+        let _ = write!(
+            line,
+            "PREXURE   : ACTIVE  PL1={}.{}W  PL2={}.{}W  TDP={}.{}W  (rc={})",
+            t.power.prexure.rapl.pl1_mw / 1000,
+            (t.power.prexure.rapl.pl1_mw % 1000) / 100,
+            t.power.prexure.rapl.pl2_mw / 1000,
+            (t.power.prexure.rapl.pl2_mw % 1000) / 100,
+            t.power.prexure.rapl.tdp_mw / 1000,
+            (t.power.prexure.rapl.tdp_mw % 1000) / 100,
+            t.power.prexure.clamp_rc
+        );
+        Rgb::EMERALD
+    } else if t.power.prexure.rapl_rc == ffi_cpp::SHIM_ERR_HYPERVISOR_BLOCKED {
+        let _ = write!(
+            line,
+            "PREXURE   : SAFE-GUARDED (Hypervisor detected; MSR 0x610 skipped)"
+        );
+        Rgb::AMBER
+    } else {
+        let _ = write!(
+            line,
+            "PREXURE   : STANDBY (Non-Intel or locked MSR; rc={})",
+            t.power.prexure.rapl_rc
+        );
+        Rgb::AMBER
+    };
+    canvas.draw_text(lx, row_y, line.as_str(), 1, prexure_color);
+    row_y += line_step;
+
+    line = StackStr::new();
+    if t.power.prexure.uv_rc == ffi_cpp::SHIM_OK {
+        let _ = write!(
+            line,
+            "MSR 0x150 : Core Voltage Offset = {} mV",
+            t.power.prexure.core_uv_mv
+        );
+    } else {
+        let _ = write!(
+            line,
+            "MSR 0x150 : VoltageShift Shim Ready (guarded in VM; rc={})",
+            t.power.prexure.uv_rc
+        );
+    }
+    canvas.draw_text(lx, row_y, line.as_str(), 1, Rgb::TEXT_MUTED);
+    row_y += line_step + 8;
+
+    canvas.draw_hline(lx, row_y - 8, card_w - 40, Rgb::SKY_BLUE, 70);
+    canvas.draw_text(
+        lx,
+        row_y + 4,
+        "STATUS    : 90% Rust #![no_std] + 10% C++23 Shim ONLINE",
+        1,
+        Rgb::EMERALD,
+    );
+    line = StackStr::new();
+    let _ = write!(
+        line,
+        "ARCH CORE : GDT + TSS(IST1) + IDT [{}]",
+        if t.idt_verified { "INT3 OK" } else { "FAILED" }
+    );
+    canvas.draw_text(
+        lx,
+        row_y + 26,
+        line.as_str(),
+        1,
+        if t.idt_verified { Rgb::SKY_BLUE } else { Rgb::AMBER },
+    );
+    line = StackStr::new();
+    let _ = write!(
+        line,
+        "VMM / HEAP: 4-Lvl Paging + {} KiB Heap [{}] ({} free frames)",
+        t.mem.heap_size_kb,
+        if t.mem.heap_verified { "ALLOC OK" } else { "OFFLINE" },
+        t.mem.free_frames
+    );
+    canvas.draw_text(
+        lx,
+        row_y + 48,
+        line.as_str(),
+        1,
+        if t.mem.heap_verified { Rgb::EMERALD } else { Rgb::AMBER },
+    );
+    line = StackStr::new();
+    let smc_color = if t.power.smc.present {
+        let _ = write!(
+            line,
+            "APPLESMC  : ONLINE ({} keys) PSTR={}.{}W B0FC={}mAh F0={}RPM",
+            t.power.smc.key_count,
+            t.power.smc.pstr_mw / 1000,
+            (t.power.smc.pstr_mw % 1000) / 100,
+            t.power.smc.batt_full_mah,
+            t.power.smc.fan0_actual_rpm
+        );
+        Rgb::EMERALD
+    } else {
+        let _ = write!(
+            line,
+            "APPLESMC  : NOT PRESENT (0x300/0x304) -> PreXure {} Ready",
+            t.power.prexure.profile
+        );
+        Rgb::TEXT_MUTED
+    };
+    canvas.draw_text(lx, row_y + 70, line.as_str(), 1, smc_color);
+    line = StackStr::new();
+    let win32_color = if t.win32.ready {
+        let _ = write!(
+            line,
+            "WIN32 ABI : PE32+ (.exe) [OK]  reloc={}  IAT={}  GS:TEB/PEB LIVE",
+            t.win32.relocs_applied,
+            t.win32.imports_resolved
+        );
+        Rgb::EMERALD
+    } else {
+        let _ = write!(line, "WIN32 ABI : PE32+ (.exe) [OFFLINE]");
+        Rgb::AMBER
+    };
+    canvas.draw_text(lx, row_y + 92, line.as_str(), 1, win32_color);
+}
+
+fn execute_raven_command(
+    cmd: &str,
+    term: &mut desktop_raven::terminal::RavenTerminal,
+    telemetry: &mut BootTelemetry,
+) -> bool {
+    use desktop_raven::theme_raven::Rgb;
+
+    let mut parts = cmd.split_whitespace();
+    let head = match parts.next() {
+        Some(h) => h,
+        None => return false,
+    };
+
+    let mut topbar_dirty = false;
+
+    match head {
+        "help" | "?" => {
+            term.push_line("Available skyhawkOS A001 commands:", Rgb::SKY_BLUE);
+            term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
+            term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
+            term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
+            term.push_line("  prexure [eco|bal|perf] - Inspect or switch PreXure profile", Rgb::TEXT_MAIN);
+            term.push_line("  exe                  - Run live PE32+ (.exe) Win64 ABI test", Rgb::TEXT_MAIN);
+            term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A001 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
+        }
+        "cpu" => {
+            let vendor_bytes: [u8; 12] = core::array::from_fn(|i| telemetry.cpu.vendor[i] as u8);
+            let vendor = core::str::from_utf8(&vendor_bytes).unwrap_or("Unknown");
+            term.push_line(
+                &alloc::format!(
+                    "CPU: {} (Family {}, Model {}, Stepping {})",
+                    vendor, telemetry.cpu.family, telemetry.cpu.model, telemetry.cpu.stepping
+                ),
+                Rgb::EMERALD,
+            );
+            term.push_line(
+                &alloc::format!(
+                    "Flags: intel={} msr={} hwp={} hypervisor={} base={}MHz max={}MHz",
+                    telemetry.cpu.is_intel,
+                    telemetry.cpu.has_msr,
+                    telemetry.cpu.has_hwp,
+                    telemetry.cpu.is_hypervisor,
+                    telemetry.cpu.base_mhz,
+                    telemetry.cpu.max_mhz
+                ),
+                Rgb::TEXT_MAIN,
+            );
+        }
+        "mem" => {
+            term.push_line(
+                &alloc::format!(
+                    "RAM: {} MB usable | HHDM: 0x{:016X} | CR3: 0x{:012X}",
+                    telemetry.usable_ram_mb, telemetry.hhdm_offset, telemetry.mem.cr3_phys
+                ),
+                Rgb::EMERALD,
+            );
+            term.push_line(
+                &alloc::format!(
+                    "PMM: {}/{} free 4KiB frames | Heap: {} KiB @ 0x{:016X} [{}]",
+                    telemetry.mem.free_frames,
+                    telemetry.mem.total_frames,
+                    telemetry.mem.heap_size_kb,
+                    telemetry.mem.heap_start,
+                    if telemetry.mem.heap_verified { "ALLOC OK" } else { "OFFLINE" }
+                ),
+                Rgb::TEXT_MAIN,
+            );
+        }
+        "prexure" => {
+            if let Some(arg) = parts.next() {
+                let next = match arg {
+                    "eco" | "8.5w" => Some(power::prexure::PrexureProfile::Eco85W),
+                    "bal" | "balanced" => Some(power::prexure::PrexureProfile::Balanced),
+                    "perf" | "performance" => Some(power::prexure::PrexureProfile::Performance),
+                    _ => None,
+                };
+                if let Some(profile) = next {
+                    telemetry.power = power::apply_profile(&telemetry.cpu, profile);
+                    topbar_dirty = true;
+                    term.push_line(
+                        &alloc::format!(
+                            "PreXure switched -> {} (PL1={}mW, PL2={}mW, Target={}.{}W, BAT ~{}.{}h)",
+                            telemetry.power.prexure.profile,
+                            telemetry.power.prexure.active_pl1_mw,
+                            telemetry.power.prexure.active_pl2_mw,
+                            telemetry.power.system_mw / 1_000,
+                            (telemetry.power.system_mw % 1_000) / 100,
+                            telemetry.power.battery_tenths_hours / 10,
+                            telemetry.power.battery_tenths_hours % 10
+                        ),
+                        Rgb::EMERALD,
+                    );
+                } else {
+                    term.push_line("Usage: prexure [eco | bal | perf]", Rgb::AMBER);
+                }
+            } else {
+                term.push_line(
+                    &alloc::format!(
+                        "PreXure [{}]: active={} PL1={}mW PL2={}mW UV={}mV Sys={}.{}W SMC={}",
+                        telemetry.power.prexure.profile,
+                        telemetry.power.prexure.active,
+                        telemetry.power.prexure.active_pl1_mw,
+                        telemetry.power.prexure.active_pl2_mw,
+                        telemetry.power.prexure.core_uv_mv,
+                        telemetry.power.system_mw / 1_000,
+                        (telemetry.power.system_mw % 1_000) / 100,
+                        if telemetry.power.smc.present { "ONLINE" } else { "ABSENT" }
+                    ),
+                    Rgb::SKY_BLUE,
+                );
+            }
+        }
+        "exe" => {
+            term.push_line("Launching embedded PE32+ (skyhawk_probe.exe)...", Rgb::TEXT_MUTED);
+            let report = win32_abi::init();
+            telemetry.win32 = report;
+            if report.ready {
+                term.push_line(
+                    &alloc::format!(
+                        "[PASS] PE32+ Win64 ABI OK: reloc={} IAT={} WriteFile={} bytes (unloaded)",
+                        report.relocs_applied, report.imports_resolved, report.bytes_written
+                    ),
+                    Rgb::EMERALD,
+                );
+            } else {
+                term.push_line("[FAIL] PE32+ self-test failed (check serial log)", Rgb::ROSE);
+            }
+        }
+        "uptime" => {
+            let secs = arch::x86_64::pic::uptime_secs();
+            let ticks = arch::x86_64::pic::ticks();
+            term.push_line(
+                &alloc::format!(
+                    "Uptime: {:02}:{:02}:{:02} ({}s / {} PIT ticks @ 100 Hz)",
+                    secs / 3_600,
+                    (secs % 3_600) / 60,
+                    secs % 60,
+                    secs,
+                    ticks
+                ),
+                Rgb::SKY_BLUE,
+            );
+        }
+        "ver" | "about" => {
+            term.push_line(
+                "skyhawkOS A001 (Alpha Ground-Zero) -- 90% Rust #![no_std] + 10% C++23",
+                Rgb::SKY_BLUE,
+            );
+            term.push_line(
+                "Lead Architect: Spencer | Co-dev: Gemini 4 Helium & Neon | Desktop: Raven",
+                Rgb::TEXT_MAIN,
+            );
+        }
+        "clear" | "cls" => {
+            term.clear();
+        }
+        _ => {
+            term.push_line(
+                &alloc::format!("Unknown command '{}'. Type 'help' for available commands.", head),
+                Rgb::AMBER,
+            );
+        }
+    }
+
+    topbar_dirty
+}
+
+#[no_mangle]
+pub extern "C" fn kmain() -> ! {
+    serial::init();
+
+    serial_println!("============================================================");
+    serial_println!("  skyhawkOS A001 (Alpha Ground-Zero Build)");
+    serial_println!("  Lead Architect     : Spencer");
+    serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
+    serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
+    serial_println!("============================================================");
+
+    if !BASE_REVISION.is_supported() {
+        serial_println!("[FATAL] Limine base revision unsupported by bootloader.");
+        halt_forever();
+    }
+
+    let idt_verified = arch::x86_64::init();
+
+    let mem_report = match (
+        HHDM_REQUEST.get_response(),
+        MEMORY_MAP_REQUEST.get_response(),
+    ) {
+        (Some(hhdm), Some(mmap)) => arch::x86_64::memory::init(hhdm.offset(), mmap),
+        _ => arch::x86_64::memory::MemoryReport::default(),
+    };
+
+    let win32_report = if mem_report.heap_verified {
+        win32_abi::init()
+    } else {
+        win32_abi::Win32AbiReport::default()
+    };
+
+    let mut telemetry = collect_telemetry(idt_verified, mem_report, win32_report);
+
+    serial_println!(
+        "[BOOT] HHDM Offset   : 0x{:016X}",
+        telemetry.hhdm_offset
+    );
+    serial_println!(
+        "[BOOT] Usable RAM    : {} MB",
+        telemetry.usable_ram_mb
+    );
+    serial_println!(
+        "[FFI ] CPU Vendor    : {} (Family {}, Model {}, Stepping {})",
+        telemetry.cpu.vendor_str(),
+        telemetry.cpu.family,
+        telemetry.cpu.model,
+        telemetry.cpu.stepping
+    );
+    serial_println!(
+        "[FFI ] Capabilities  : intel={} msr={} hwp={} hypervisor={} base={}MHz max={}MHz",
+        telemetry.cpu.is_intel,
+        telemetry.cpu.has_msr,
+        telemetry.cpu.has_hwp,
+        telemetry.cpu.is_hypervisor,
+        telemetry.cpu.base_mhz,
+        telemetry.cpu.max_mhz
+    );
+
+    if let Some(fb_resp) = FRAMEBUFFER_REQUEST.get_response() {
+        if let Some(fb) = fb_resp.framebuffers().next() {
+            serial_println!(
+                "[GOP ] Framebuffer   : {}x{} @ {} bpp (pitch={})",
+                fb.width(),
+                fb.height(),
+                fb.bpp(),
+                fb.pitch()
+            );
+            let mut canvas = RavenCanvas::from_limine(&fb);
+            render_raven_boot_ui(&mut canvas, &telemetry);
+            serial_println!("[UI  ] Raven GOP boot screen rendered successfully.");
+        } else {
+            serial_println!("[WARN] Limine returned zero GOP framebuffers.");
+        }
+    } else {
+        serial_println!("[WARN] Limine framebuffer response unavailable.");
+    }
+
+    arch::x86_64::pic::init();
+    let _kbd_present = drivers::keyboard::init();
+
+    let mut raven_canvas = FRAMEBUFFER_REQUEST
+        .get_response()
+        .and_then(|resp| resp.framebuffers().next())
+        .map(|fb| {
+            desktop_raven::Canvas::new(desktop_raven::FramebufferInfo {
+                addr: fb.addr(),
+                width: fb.width() as usize,
+                height: fb.height() as usize,
+                pitch: fb.pitch() as usize,
+                bpp: fb.bpp(),
+                red_shift: fb.red_mask_shift(),
+                green_shift: fb.green_mask_shift(),
+                blue_shift: fb.blue_mask_shift(),
+            })
+        });
+
+    let mut term = raven_canvas
+        .as_ref()
+        .map(|c| desktop_raven::terminal::RavenTerminal::new(c.width(), c.height()));
+
+    if let Some(canvas) = raven_canvas.as_mut() {
+        desktop_raven::topbar::render(
+            canvas,
+            &desktop_raven::topbar::TopbarState {
+                profile: telemetry.power.prexure.profile,
+                system_mw: telemetry.power.system_mw,
+                battery_tenths_hours: telemetry.power.battery_tenths_hours,
+                uptime_secs: 0,
+            },
+        );
+        if let Some(t) = term.as_ref() {
+            t.render_full(canvas);
+        }
+    }
+
+    serial_println!("[UI  ] desktop-raven interactive terminal online.");
+    serial_println!("[OK  ] skyhawkOS A001 online — click QEMU window and type 'help'");
+
+    x86_64::instructions::interrupts::enable();
+
+    let mut kbd = drivers::keyboard::KeyboardState::new();
+    let mut last_sec: u64 = 0;
+
+    loop {
+        let mut body_dirty = false;
+        let mut prompt_dirty = false;
+        let mut topbar_dirty = false;
+
+        while let Some(ev) = kbd.poll_event() {
+            if let Some(t) = term.as_mut() {
+                match ev {
+                    drivers::keyboard::KeyEvent::Char(ch) => {
+                        t.push_char(ch);
+                        prompt_dirty = true;
+                    }
+                    drivers::keyboard::KeyEvent::Backspace => {
+                        t.backspace();
+                        prompt_dirty = true;
+                    }
+                    drivers::keyboard::KeyEvent::Tab => {
+                        t.tab_complete();
+                        prompt_dirty = true;
+                    }
+                    drivers::keyboard::KeyEvent::Escape => {
+                        t.clear_input();
+                        prompt_dirty = true;
+                    }
+                    drivers::keyboard::KeyEvent::Enter => {
+                        let cmd = t.commit_line();
+                        if !cmd.is_empty() {
+                            serial_println!("[SH  ] > {}", cmd);
+                            if execute_raven_command(&cmd, t, &mut telemetry) {
+                                topbar_dirty = true;
+                            }
+                        }
+                        body_dirty = true;
+                    }
+                }
+            }
+        }
+
+        let ticks = arch::x86_64::pic::ticks();
+        let now_sec = ticks / arch::x86_64::pic::PIT_HZ;
+        if now_sec != last_sec {
+            last_sec = now_sec;
+            topbar_dirty = true;
+        }
+
+        let blink_on = ((ticks / 50) & 1) == 0;
+        if let Some(t) = term.as_mut() {
+            if t.set_cursor(blink_on) {
+                prompt_dirty = true;
+            }
+        }
+
+        if let Some(canvas) = raven_canvas.as_mut() {
+            if topbar_dirty {
+                desktop_raven::topbar::render(
+                    canvas,
+                    &desktop_raven::topbar::TopbarState {
+                        profile: telemetry.power.prexure.profile,
+                        system_mw: telemetry.power.system_mw,
+                        battery_tenths_hours: telemetry.power.battery_tenths_hours,
+                        uptime_secs: now_sec,
+                    },
+                );
+            }
+            if let Some(t) = term.as_ref() {
+                if body_dirty {
+                    t.render_body(canvas);
+                } else if prompt_dirty {
+                    t.render_prompt_line(canvas);
+                }
+            }
+        }
+
+        x86_64::instructions::hlt();
+    }
+}
+
+fn halt_forever() -> ! {
+    x86_64::instructions::interrupts::disable();
+    loop {
+        x86_64::instructions::hlt();
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    serial_println!("\n[KERNEL PANIC] {}", info);
+    halt_forever();
+}

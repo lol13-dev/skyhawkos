@@ -1,0 +1,132 @@
+# ============================================================================
+# skyhawkOS A001 — Master Build & QEMU Orchestration
+# Architect : Spencer (Co-developed with Gemini 4 Helium & Gemini 4 Neon)
+# ============================================================================
+
+VERSION        := A001
+KERNEL_NAME    := skyhawk-kernel
+KERNEL_DIR     := kernel
+BUILD_DIR      := build
+ISO_ROOT       := $(BUILD_DIR)/iso_root
+LIMINE_DIR     := $(BUILD_DIR)/limine
+ISO_FILE       := $(BUILD_DIR)/skyhawkOS-$(VERSION).iso
+WIN_STAGE_DIR  := build/win-installer
+
+TARGET         := x86_64-unknown-none
+PROFILE        ?= release
+
+ifeq ($(PROFILE),release)
+    CARGO_FLAGS := --release
+    KERNEL_BIN  := $(KERNEL_DIR)/target/$(TARGET)/release/$(KERNEL_NAME)
+else
+    CARGO_FLAGS :=
+    KERNEL_BIN  := $(KERNEL_DIR)/target/$(TARGET)/debug/$(KERNEL_NAME)
+endif
+
+# Freestanding C++23 compiler selection for the 10% hardware shim.
+# Auto-prefers x86_64-elf-g++, then clang++ (cross-compile friendly), then host g++.
+CXX_TARGET := $(shell \
+    if command -v x86_64-elf-g++ >/dev/null 2>&1; then echo "x86_64-elf-g++"; \
+    elif command -v clang++ >/dev/null 2>&1; then echo "clang++"; \
+    else echo "g++"; fi)
+
+ifeq ($(CXX_TARGET),clang++)
+    export CXXFLAGS_x86_64_unknown_none := --target=x86_64-unknown-none-elf
+endif
+export CXX_x86_64_unknown_none := $(CXX_TARGET)
+
+# Auto-detect OVMF UEFI firmware across Linux distros and macOS Homebrew
+OVMF_CODE := $(firstword $(wildcard \
+    /usr/share/OVMF/OVMF_CODE_4M.fd \
+    /usr/share/OVMF/OVMF_CODE.fd \
+    /usr/share/edk2/x64/OVMF_CODE.4m.fd \
+    /usr/share/edk2/x64/OVMF_CODE.fd \
+    /usr/share/edk2/ovmf/OVMF_CODE.fd \
+    /usr/share/qemu/ovmf-x86_64-code.bin \
+    /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
+    /usr/local/share/qemu/edk2-x86_64-code.fd))
+
+QEMU           := qemu-system-x86_64
+QEMU_COMMON    := -M q35 -m 512M -vga std -serial stdio -no-reboot -no-shutdown \
+                  -cdrom $(ISO_FILE) -boot d
+
+.PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer
+
+all: iso
+
+check-tools:
+	@command -v cargo >/dev/null 2>&1 || (echo "[ERR] cargo not found. Install Rust via rustup." && exit 1)
+	@command -v xorriso >/dev/null 2>&1 || (echo "[ERR] xorriso not found. Install xorriso." && exit 1)
+	@command -v $(CXX_TARGET) >/dev/null 2>&1 || (echo "[ERR] C++23 compiler not found." && exit 1)
+
+kernel: check-tools
+	@echo "[BUILD] Compiling skyhawkOS $(VERSION) kernel (90% Rust + 10% C++23 via $(CXX_TARGET))..."
+	cd $(KERNEL_DIR) && cargo build --target $(TARGET) $(CARGO_FLAGS)
+
+$(LIMINE_DIR)/limine:
+	@mkdir -p $(BUILD_DIR)
+	@echo "[FETCH] Cloning Limine v8.x-binary bootloader..."
+	git clone https://github.com/limine-bootloader/limine.git --branch=v8.x-binary --depth=1 $(LIMINE_DIR)
+	$(MAKE) -C $(LIMINE_DIR)
+
+limine: $(LIMINE_DIR)/limine
+
+iso: kernel limine
+	@echo "[ISO  ] Staging hybrid UEFI + BIOS image -> $(ISO_FILE)"
+	rm -rf $(ISO_ROOT)
+	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/EFI/BOOT
+
+	cp -v $(KERNEL_BIN) $(ISO_ROOT)/boot/$(KERNEL_NAME)
+	cp -v limine.conf $(ISO_ROOT)/boot/limine/limine.conf
+	cp -v $(LIMINE_DIR)/limine-bios.sys \
+	      $(LIMINE_DIR)/limine-bios-cd.bin \
+	      $(LIMINE_DIR)/limine-uefi-cd.bin \
+	      $(ISO_ROOT)/boot/limine/
+	cp -v $(LIMINE_DIR)/BOOTX64.EFI $(ISO_ROOT)/EFI/BOOT/
+
+	xorriso -as mkisofs -R -r -J \
+	    -b boot/limine/limine-bios-cd.bin \
+	    -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus \
+	    -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
+	    -efi-boot-part --efi-boot-image --protective-msdos-label \
+	    $(ISO_ROOT) -o $(ISO_FILE)
+
+	$(LIMINE_DIR)/limine bios-install $(ISO_FILE)
+	@echo "[OK   ] Built $(ISO_FILE) successfully."
+
+run: iso
+ifneq ($(OVMF_CODE),)
+	@echo "[QEMU ] Booting $(ISO_FILE) in UEFI GOP mode ($(OVMF_CODE))..."
+	$(QEMU) $(QEMU_COMMON) -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
+else
+	@echo "[QEMU ] OVMF not found; booting $(ISO_FILE) in Legacy BIOS mode..."
+	$(QEMU) $(QEMU_COMMON)
+endif
+
+run-uefi: iso
+ifeq ($(OVMF_CODE),)
+	$(error OVMF UEFI firmware not found. Install 'ovmf' (Debian/Ubuntu) or 'edk2-ovmf' (Arch/Fedora), or pass OVMF_CODE=/path/to/OVMF_CODE.fd)
+endif
+	$(QEMU) $(QEMU_COMMON) -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
+
+run-bios: iso
+	$(QEMU) $(QEMU_COMMON)
+
+clean:
+	cd $(KERNEL_DIR) && cargo clean
+	rm -rf $(ISO_ROOT) $(ISO_FILE)
+
+distclean: clean
+	rm -rf $(BUILD_DIR)
+
+installer: iso
+	@echo "[BUILD] Cross-compiling skyhawk-setup.exe (Windows x86_64 GUI)..."
+	cd installer-win32 && cargo build --target x86_64-pc-windows-gnu --release
+	@echo "[STAGE] Packaging Windows installer + verified UEFI payload -> $(WIN_STAGE_DIR)/"
+	rm -rf $(WIN_STAGE_DIR)
+	mkdir -p $(WIN_STAGE_DIR)/payload/EFI/BOOT $(WIN_STAGE_DIR)/payload/boot/limine
+	cp -v installer-win32/target/x86_64-pc-windows-gnu/release/skyhawk-setup.exe $(WIN_STAGE_DIR)/skyhawk-setup.exe
+	cp -v build/iso_root/EFI/BOOT/BOOTX64.EFI $(WIN_STAGE_DIR)/payload/EFI/BOOT/
+	cp -v build/iso_root/boot/skyhawk-kernel $(WIN_STAGE_DIR)/payload/boot/
+	cp -v build/iso_root/boot/limine/limine.conf $(WIN_STAGE_DIR)/payload/boot/limine/
+	@echo "[OK   ] Ready! Launch with: ./$(WIN_STAGE_DIR)/skyhawk-setup.exe"

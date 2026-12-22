@@ -13,6 +13,7 @@ pub const TSS_SEL: u16 = 0x28;
 
 pub const DOUBLE_FAULT_IST_INDEX: u8 = 1;
 const DOUBLE_FAULT_STACK_SIZE: usize = 16 * 1024;
+const RING0_STACK_SIZE: usize = 16 * 1024;
 
 #[repr(C, packed)]
 struct TaskStateSegment {
@@ -59,6 +60,8 @@ impl<T> SyncCell<T> {
 
 static DOUBLE_FAULT_STACK: SyncCell<[u8; DOUBLE_FAULT_STACK_SIZE]> =
     SyncCell::new([0; DOUBLE_FAULT_STACK_SIZE]);
+static RING0_STACK: SyncCell<[u8; RING0_STACK_SIZE]> =
+    SyncCell::new([0; RING0_STACK_SIZE]);
 static TSS: SyncCell<TaskStateSegment> = SyncCell::new(TaskStateSegment::new());
 static GDT: SyncCell<[u64; 7]> = SyncCell::new([0; 7]);
 
@@ -83,6 +86,9 @@ pub fn init() {
 
         let tss = &mut *TSS.get();
         tss.ist[(DOUBLE_FAULT_IST_INDEX - 1) as usize] = df_stack_top;
+        let r0_stack_top =
+            (RING0_STACK.get() as u64).wrapping_add(RING0_STACK_SIZE as u64);
+        tss.rsp[0] = r0_stack_top;
 
         let tss_base = TSS.get() as u64;
         let tss_limit = (size_of::<TaskStateSegment>() - 1) as u32;
@@ -112,4 +118,9 @@ pub fn init() {
         KERNEL_DS,
         TSS_SEL
     );
+}
+
+/// Returns the 16-byte-aligned top of the dedicated Ring-0 interrupt/syscall stack.
+pub fn ring0_stack_top() -> u64 {
+    (RING0_STACK.get() as u64).wrapping_add(RING0_STACK_SIZE as u64)
 }

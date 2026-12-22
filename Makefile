@@ -47,7 +47,8 @@ OVMF_CODE := $(firstword $(wildcard \
     /usr/local/share/qemu/edk2-x86_64-code.fd))
 
 QEMU           := qemu-system-x86_64
-QEMU_COMMON    := -M q35 -m 512M -vga std -serial stdio -no-reboot -no-shutdown \
+QEMU_CPU       ?= qemu64,+smep,+smap,+umip
+QEMU_COMMON    := -M q35 -cpu $(QEMU_CPU) -m 512M -vga std -serial stdio -no-reboot -no-shutdown \
                   -cdrom $(ISO_FILE) -boot d
 
 .PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer

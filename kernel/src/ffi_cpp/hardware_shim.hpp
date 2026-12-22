@@ -73,6 +73,26 @@ struct __attribute__((packed)) DescriptorTablePtr {
     uint64_t base;
 };
 
+/// Register snapshot pushed by skyhawk_syscall_entry before calling Rust.
+struct SyscallFrame {
+    uint64_t rax;        // Syscall number (in) / return value (out)
+    uint64_t rdi;        // Arg 1
+    uint64_t rsi;        // Arg 2
+    uint64_t rdx;        // Arg 3
+    uint64_t r10;        // Arg 4
+    uint64_t r8;         // Arg 5
+    uint64_t r9;         // Arg 6
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t rbx;
+    uint64_t rbp;
+    uint64_t r11;        // Saved user RFLAGS
+    uint64_t rcx;        // Saved user RIP
+    uint64_t user_rsp;   // Saved user RSP
+};
+
 /// Full CPU register snapshot saved by skyhawk_isr_common before calling Rust.
 struct InterruptFrame {
     uint64_t r15;
@@ -128,8 +148,22 @@ uint64_t skyhawk_read_cr3(void);
 void     skyhawk_write_cr3(uint64_t cr3_phys);
 void     skyhawk_trigger_int3(void);
 
+uint64_t skyhawk_read_cr0(void);
+void     skyhawk_write_cr0(uint64_t val);
+uint64_t skyhawk_read_cr4(void);
+void     skyhawk_write_cr4(uint64_t val);
+void     skyhawk_stac(void);
+void     skyhawk_clac(void);
+
+void     skyhawk_syscall_entry(void);
+uint64_t skyhawk_run_ring3(uint64_t user_rip, uint64_t user_rsp, uint64_t kstack_top);
+[[noreturn]] void skyhawk_exit_ring3(uint64_t exit_code);
+
 /// Rust exception dispatcher invoked by skyhawk_isr_common.
 void     skyhawk_exception_dispatch(const InterruptFrame* frame);
+
+/// Rust SYSCALL dispatcher invoked by skyhawk_syscall_entry.
+void     skyhawk_syscall_dispatch(SyscallFrame* frame);
 
 #ifdef __cplusplus
 }

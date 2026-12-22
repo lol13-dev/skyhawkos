@@ -520,6 +520,7 @@ struct BootTelemetry {
     hhdm_offset: u64,
     usable_ram_mb: u64,
     idt_verified: bool,
+    sec: arch::x86_64::security::SecurityStatus,
     mem: arch::x86_64::memory::MemoryReport,
     cpu: ffi_cpp::CpuIdentity,
     power: power::PowerSnapshot,
@@ -528,6 +529,7 @@ struct BootTelemetry {
 
 fn collect_telemetry(
     idt_verified: bool,
+    sec: arch::x86_64::security::SecurityStatus,
     mem: arch::x86_64::memory::MemoryReport,
     win32: win32_abi::Win32AbiReport,
 ) -> BootTelemetry {
@@ -557,6 +559,7 @@ fn collect_telemetry(
         hhdm_offset,
         usable_ram_mb: usable_bytes / (1024 * 1024),
         idt_verified,
+        sec,
         mem,
         cpu,
         power,
@@ -834,6 +837,8 @@ fn execute_raven_command(
             term.push_line("  exe                  - Run live PE32+ (.exe) Win64 ABI test", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
             term.push_line("  ver                  - Show skyhawkOS A001 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
+            term.push_line("  ring3 [attack]       - Run Ring-3 SYSCALL test (or #GP attack trap)", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
         "cpu" => {
@@ -964,6 +969,54 @@ fn execute_raven_command(
                 Rgb::TEXT_MAIN,
             );
         }
+        "sec" => {
+            let s = telemetry.sec;
+            term.push_line(
+                &alloc::format!(
+                    "CPU Security: CR0.WP={} | SMEP={} | SMAP={} | UMIP={}",
+                    if s.wp_enabled { "ON" } else { "OFF" },
+                    if s.smep_enabled { "ON" } else { "N/A" },
+                    if s.smap_enabled { "ON" } else { "N/A" },
+                    if s.umip_enabled { "ON" } else { "N/A" }
+                ),
+                Rgb::EMERALD,
+            );
+            term.push_line(
+                "Isolation: Ring-3 (CPL=3) + TSS.RSP0 + W^X + NX + SYSCALL/SYSRET active",
+                Rgb::SKY_BLUE,
+            );
+        }
+        "ring3" => {
+            let attack = matches!(parts.next(), Some("attack"));
+            if attack {
+                term.push_line("Launching rogue Ring-3 task (executes privileged 'cli')...", Rgb::AMBER);
+            } else {
+                term.push_line("Dropping into Ring 3 (CPL=3) via IRETQ -> SYSCALL/SYSRET...", Rgb::TEXT_MUTED);
+            }
+            match arch::x86_64::syscall::run_ring3_test(attack) {
+                Ok(res) => {
+                    if let Some(vec) = res.fault_vector {
+                        term.push_line(
+                            &alloc::format!(
+                                "[BLOCKED] CPU trapped Ring-3 attack (vector {} #GP) -> task killed, OS safe!",
+                                vec
+                            ),
+                            Rgb::EMERALD,
+                        );
+                    } else {
+                        term.push_line(&alloc::format!("[RING3] {}", res.output), Rgb::SKY_BLUE);
+                        term.push_line(
+                            &alloc::format!(
+                                "[PASS] Ring-3 exited cleanly (SYS_EXIT={}) & pages unloaded",
+                                res.exit_code
+                            ),
+                            Rgb::EMERALD,
+                        );
+                    }
+                }
+                Err(e) => term.push_line(&alloc::format!("[FAIL] {}", e), Rgb::ROSE),
+            }
+        }
         "clear" | "cls" => {
             term.clear();
         }
@@ -994,7 +1047,7 @@ pub extern "C" fn kmain() -> ! {
         halt_forever();
     }
 
-    let idt_verified = arch::x86_64::init();
+    let (idt_verified, sec_status) = arch::x86_64::init();
 
     let mem_report = match (
         HHDM_REQUEST.get_response(),
@@ -1010,7 +1063,7 @@ pub extern "C" fn kmain() -> ! {
         win32_abi::Win32AbiReport::default()
     };
 
-    let mut telemetry = collect_telemetry(idt_verified, mem_report, win32_report);
+    let mut telemetry = collect_telemetry(idt_verified, sec_status, mem_report, win32_report);
 
     serial_println!(
         "[BOOT] HHDM Offset   : 0x{:016X}",
@@ -1057,6 +1110,22 @@ pub extern "C" fn kmain() -> ! {
     }
 
     arch::x86_64::pic::init();
+    match arch::x86_64::syscall::run_ring3_test(false) {
+        Ok(res) if res.fault_vector.is_none() && res.exit_code == 45 => {
+            serial_println!(
+                "[RING3] Boot self-test PASS: CPL=3 SYSCALL/SYSRET returned {} bytes (pages unloaded)",
+                res.exit_code
+            );
+        }
+        Ok(res) => {
+            serial_println!(
+                "[RING3] Boot self-test unexpected exit=0x{:X} fault={:?}",
+                res.exit_code,
+                res.fault_vector
+            );
+        }
+        Err(e) => serial_println!("[RING3] Boot self-test FAILED: {}", e),
+    }
     let _kbd_present = drivers::keyboard::init();
 
     let mut raven_canvas = FRAMEBUFFER_REQUEST

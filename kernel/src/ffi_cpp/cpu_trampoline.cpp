@@ -161,6 +161,112 @@ asm(
     ".section .text\n"
 );
 
+asm(
+    ".section .bss\n"
+    ".balign 8\n"
+    "g_syscall_kstack:   .quad 0\n"
+    "g_user_saved_rsp:   .quad 0\n"
+    "g_ring3_return_rsp: .quad 0\n"
+    "\n"
+    ".section .text\n"
+    ".balign 16\n"
+    ".global skyhawk_syscall_entry\n"
+    "skyhawk_syscall_entry:\n"
+    "    movq %rsp, g_user_saved_rsp(%rip)\n"
+    "    movq g_syscall_kstack(%rip), %rsp\n"
+    "    pushq g_user_saved_rsp(%rip)\n"
+    "    pushq %rcx\n"
+    "    pushq %r11\n"
+    "    pushq %rbp\n"
+    "    pushq %rbx\n"
+    "    pushq %r12\n"
+    "    pushq %r13\n"
+    "    pushq %r14\n"
+    "    pushq %r15\n"
+    "    pushq %r9\n"
+    "    pushq %r8\n"
+    "    pushq %r10\n"
+    "    pushq %rdx\n"
+    "    pushq %rsi\n"
+    "    pushq %rdi\n"
+    "    pushq %rax\n"
+    "    cld\n"
+    "    movq %rsp, %rdi\n"
+    "    call skyhawk_syscall_dispatch\n"
+    "    popq %rax\n"
+    "    popq %rdi\n"
+    "    popq %rsi\n"
+    "    popq %rdx\n"
+    "    popq %r10\n"
+    "    popq %r8\n"
+    "    popq %r9\n"
+    "    popq %r15\n"
+    "    popq %r14\n"
+    "    popq %r13\n"
+    "    popq %r12\n"
+    "    popq %rbx\n"
+    "    popq %rbp\n"
+    "    popq %r11\n"
+    "    popq %rcx\n"
+    "    popq %rsp\n"
+    "    sysretq\n"
+    "\n"
+    ".balign 16\n"
+    ".global skyhawk_run_ring3\n"
+    "skyhawk_run_ring3:\n"
+    "    pushq %rbx\n"
+    "    pushq %rbp\n"
+    "    pushq %r12\n"
+    "    pushq %r13\n"
+    "    pushq %r14\n"
+    "    pushq %r15\n"
+    "    pushfq\n"
+    "    movq %rsp, g_ring3_return_rsp(%rip)\n"
+    "    movq %rdx, g_syscall_kstack(%rip)\n"
+    "    pushq $0x1B\n"
+    "    pushq %rsi\n"
+    "    pushq $0x202\n"
+    "    pushq $0x23\n"
+    "    pushq %rdi\n"
+    "    movw $0x1B, %ax\n"
+    "    movw %ax, %ds\n"
+    "    movw %ax, %es\n"
+    "    xorq %rax, %rax\n"
+    "    xorq %rbx, %rbx\n"
+    "    xorq %rcx, %rcx\n"
+    "    xorq %rdx, %rdx\n"
+    "    xorq %rsi, %rsi\n"
+    "    xorq %rdi, %rdi\n"
+    "    xorq %rbp, %rbp\n"
+    "    xorq %r8, %r8\n"
+    "    xorq %r9, %r9\n"
+    "    xorq %r10, %r10\n"
+    "    xorq %r11, %r11\n"
+    "    xorq %r12, %r12\n"
+    "    xorq %r13, %r13\n"
+    "    xorq %r14, %r14\n"
+    "    xorq %r15, %r15\n"
+    "    iretq\n"
+    "\n"
+    ".balign 16\n"
+    ".global skyhawk_exit_ring3\n"
+    "skyhawk_exit_ring3:\n"
+    "    cli\n"
+    "    movq %rdi, %rax\n"
+    "    movw $0x10, %dx\n"
+    "    movw %dx, %ds\n"
+    "    movw %dx, %es\n"
+    "    movq g_ring3_return_rsp(%rip), %rsp\n"
+    "    popfq\n"
+    "    popq %r15\n"
+    "    popq %r14\n"
+    "    popq %r13\n"
+    "    popq %r12\n"
+    "    popq %rbp\n"
+    "    popq %rbx\n"
+    "    ret\n"
+);
+
 extern "C" {
 
 void skyhawk_load_gdt(const DescriptorTablePtr* gdtr, uint16_t code_sel, uint16_t data_sel) {
@@ -218,6 +324,34 @@ void skyhawk_write_cr3(uint64_t cr3_phys) {
 
 void skyhawk_trigger_int3(void) {
     asm volatile("int3" ::: "memory");
+}
+
+uint64_t skyhawk_read_cr0(void) {
+    uint64_t val = 0ULL;
+    asm volatile("movq %%cr0, %0" : "=r"(val));
+    return val;
+}
+
+void skyhawk_write_cr0(uint64_t val) {
+    asm volatile("movq %0, %%cr0" : : "r"(val) : "memory");
+}
+
+uint64_t skyhawk_read_cr4(void) {
+    uint64_t val = 0ULL;
+    asm volatile("movq %%cr4, %0" : "=r"(val));
+    return val;
+}
+
+void skyhawk_write_cr4(uint64_t val) {
+    asm volatile("movq %0, %%cr4" : : "r"(val) : "memory");
+}
+
+void skyhawk_stac(void) {
+    asm volatile(".byte 0x0f, 0x01, 0xcb" ::: "cc", "memory");
+}
+
+void skyhawk_clac(void) {
+    asm volatile(".byte 0x0f, 0x01, 0xca" ::: "cc", "memory");
 }
 
 } // extern "C"

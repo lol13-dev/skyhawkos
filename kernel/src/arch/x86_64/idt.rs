@@ -146,6 +146,19 @@ pub extern "C" fn skyhawk_exception_dispatch(frame: &InterruptFrame) {
         return;
     }
 
+    if (frame.cs & 3) == 3 {
+        crate::serial_println!(
+            "[RING3] Fault trapped & contained: vector {} ({}) at RIP=0x{:016X} ERR=0x{:X}",
+            frame.vector,
+            exception_name(frame.vector),
+            frame.rip,
+            frame.error_code
+        );
+        unsafe {
+            super::skyhawk_exit_ring3(super::syscall::RING3_FAULT_FLAG | frame.vector);
+        }
+    }
+
     crate::serial_println!("\n==================== CPU EXCEPTION ====================");
     crate::serial_println!(
         "  VECTOR : {} ({})",

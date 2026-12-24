@@ -141,7 +141,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A003 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for A004 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -426,7 +426,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A003)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A004)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -592,7 +592,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A003", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS A004", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -643,7 +643,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A003 // VFS & MULTITASKING DIAG",
+        "SKYHAWKOS A004 // PREEMPTIVE & WIN32 DIAG",
         2,
         Rgb::SKY_BLUE,
     );
@@ -867,6 +867,7 @@ fn preempt_worker_task(_arg: u64) -> ! {
 fn execute_raven_command(
     cmd: &str,
     term: &mut desktop_raven::terminal::RavenTerminal,
+    canvas: Option<&mut desktop_raven::Canvas>,
     telemetry: &mut BootTelemetry,
 ) -> bool {
     use desktop_raven::theme_raven::Rgb;
@@ -881,7 +882,7 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A003 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS A004 commands:", Rgb::SKY_BLUE);
             term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
             term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
             term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
@@ -891,7 +892,7 @@ fn execute_raven_command(
             term.push_line("  cat <file>           - Display a text file from /initrd", Rgb::TEXT_MAIN);
             term.push_line("  run <app.exe>        - Launch a real Windows PE32+ .exe in Ring 3", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A003 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A004 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
             term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
@@ -936,22 +937,80 @@ fn execute_raven_command(
         }
         "run" => {
             let Some(target) = parts.next() else {
-                term.push_line("Usage: run <app.exe>  (e.g. run hello.exe | run sysinfo.exe)", Rgb::AMBER);
+                term.push_line(
+                    "Usage: run <app.exe>  (e.g. run interact.exe | run sse_test.exe)",
+                    Rgb::AMBER,
+                );
                 return false;
             };
             let Some(bytes) = fs::read(target) else {
-                term.push_line(&alloc::format!("Executable not found in /initrd: {}", target), Rgb::ROSE);
+                term.push_line(
+                    &alloc::format!("Executable not found in /initrd: {}", target),
+                    Rgb::ROSE,
+                );
                 return false;
             };
 
             term.push_line(
-                &alloc::format!("Loading '{}' ({} bytes) into isolated Ring-3 CR3...", target, bytes.len()),
+                &alloc::format!(
+                    "Loading '{}' ({} bytes) into isolated Ring-3 CR3...",
+                    target,
+                    bytes.len()
+                ),
                 Rgb::TEXT_MUTED,
             );
-            match win32_abi::run_pe32_plus(target, bytes) {
+
+            struct LiveTermCtx {
+                term: *mut desktop_raven::terminal::RavenTerminal,
+                canvas: *mut desktop_raven::Canvas,
+            }
+            fn live_term_print(ctx: *mut (), text: &str) {
+                unsafe {
+                    let c = &mut *(ctx as *mut LiveTermCtx);
+                    (*c.term).stream_print(text, desktop_raven::theme_raven::Rgb::SKY_BLUE);
+                    (*c.term).render_body(&mut *c.canvas);
+                }
+            }
+            fn live_term_backspace(ctx: *mut ()) {
+                unsafe {
+                    let c = &mut *(ctx as *mut LiveTermCtx);
+                    (*c.term).stream_backspace();
+                    (*c.term).render_body(&mut *c.canvas);
+                }
+            }
+
+            let mut live_ctx = canvas.map(|c| {
+                term.set_app_active(true);
+                term.render_body(c);
+                LiveTermCtx {
+                    term: term as *mut _,
+                    canvas: c as *mut _,
+                }
+            });
+            let streamed = if let Some(ctx) = live_ctx.as_mut() {
+                win32_abi::syscalls::set_live_console(
+                    ctx as *mut LiveTermCtx as *mut (),
+                    live_term_print,
+                    live_term_backspace,
+                );
+                true
+            } else {
+                false
+            };
+
+            let run_result = win32_abi::run_pe32_plus(target, bytes);
+
+            if streamed {
+                win32_abi::syscalls::clear_live_console();
+                term.set_app_active(false);
+            }
+
+            match run_result {
                 Ok(res) => {
-                    for line in res.stdout.lines() {
-                        term.push_line(line, Rgb::SKY_BLUE);
+                    if !streamed {
+                        for line in res.stdout.lines() {
+                            term.push_line(line, Rgb::SKY_BLUE);
+                        }
                     }
                     let leak_col = if res.leaked_frames == 0 { Rgb::EMERALD } else { Rgb::ROSE };
                     if let Some(vec) = res.fault_vector {
@@ -1112,7 +1171,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A003 (Alpha Initrd VFS & Multitasking) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS A004 (Alpha Preemptive APIC & Win32 ABI) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -1352,7 +1411,7 @@ pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A003 (Alpha Initrd VFS & Multitasking)");
+    serial_println!("  skyhawkOS A004 (Alpha Preemptive APIC & Win32 ABI)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -1491,7 +1550,7 @@ pub extern "C" fn kmain() -> ! {
     }
 
     serial_println!("[UI  ] desktop-raven interactive terminal online.");
-    serial_println!("[OK  ] skyhawkOS A003 online — click QEMU window and type 'help'");
+    serial_println!("[OK  ] skyhawkOS A004 online — click QEMU window and type 'help'");
 
     arch::x86_64::sched::init();
     let smc_arg = if telemetry.power.smc.present { 1u64 } else { 0u64 };
@@ -1523,7 +1582,6 @@ pub extern "C" fn kmain() -> ! {
         idle_ok
     );
 
-    let mut kbd = drivers::keyboard::KeyboardState::new();
     let mut last_sec: u64 = 0;
 
     loop {
@@ -1531,7 +1589,7 @@ pub extern "C" fn kmain() -> ! {
         let mut prompt_dirty = false;
         let mut topbar_dirty = false;
 
-        while let Some(ev) = kbd.poll_event() {
+        while let Some(ev) = drivers::keyboard::poll_event() {
             if let Some(t) = term.as_mut() {
                 match ev {
                     drivers::keyboard::KeyEvent::Char(ch) => {
@@ -1554,7 +1612,12 @@ pub extern "C" fn kmain() -> ! {
                         let cmd = t.commit_line();
                         if !cmd.is_empty() {
                             serial_println!("[SH  ] > {}", cmd);
-                            if execute_raven_command(&cmd, t, &mut telemetry) {
+                            if execute_raven_command(
+                                &cmd,
+                                t,
+                                raven_canvas.as_mut(),
+                                &mut telemetry,
+                            ) {
                                 topbar_dirty = true;
                             }
                         }

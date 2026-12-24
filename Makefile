@@ -1,9 +1,9 @@
 # ============================================================================
-# skyhawkOS A003 — Master Build & QEMU Orchestration
+# skyhawkOS A004 — Master Build & QEMU Orchestration
 # Architect : Spencer (Co-developed with Gemini 4 Helium & Gemini 4 Neon)
 # ============================================================================
 
-VERSION        := A003
+VERSION        := A004
 KERNEL_NAME    := skyhawk-kernel
 KERNEL_DIR     := kernel
 BUILD_DIR      := build
@@ -81,14 +81,15 @@ limine: $(LIMINE_DIR)/limine
 
 initrd: $(INITRD_TAR)
 
-$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/sse_test.c apps/README.txt
+$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/sse_test.c apps/interact.c apps/README.txt
 	@echo "[APPS ] Cross-compiling Ring-3 Windows x64 .exe apps (SSE2 enabled) via $(MINGW_CC)..."
 	mkdir -p $(INITRD_DIR)
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/hello.c    -o $(INITRD_DIR)/hello.exe    -lkernel32
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/sysinfo.c  -o $(INITRD_DIR)/sysinfo.exe  -lkernel32
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/sse_test.c -o $(INITRD_DIR)/sse_test.exe -lkernel32
+	$(MINGW_CC) $(MINGW_CFLAGS) apps/interact.c -o $(INITRD_DIR)/interact.exe -lkernel32
 	cp -v apps/README.txt $(INITRD_DIR)/README.txt
-	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe sse_test.exe
+	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe sse_test.exe interact.exe
 	@echo "[OK   ] Packed $(INITRD_TAR) successfully."
 
 iso: kernel limine $(INITRD_TAR)

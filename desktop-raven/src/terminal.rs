@@ -26,6 +26,8 @@ pub struct RavenTerminal {
     max_rows: usize,
     lines: Vec<TermLine>,
     input: String,
+    stream_line: String,
+    app_active: bool,
     cursor_on: bool,
 }
 
@@ -53,15 +55,17 @@ impl RavenTerminal {
             max_rows,
             lines: Vec::with_capacity(max_rows + 4),
             input: String::new(),
+            stream_line: String::new(),
+            app_active: false,
             cursor_on: true,
         };
 
         term.push_line(
-            "skyhawk-sh A003 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
+            "skyhawk-sh A004 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
             Rgb::SKY_BLUE,
         );
         term.push_line(
-            "Type 'help' for commands: ls | cat | run | ps | ring3 | sec | prexure | clear",
+            "Type 'help' for commands: ls | cat | run | ps | preempt | sec | ring3 | clear",
             Rgb::TEXT_MUTED,
         );
         term
@@ -92,6 +96,38 @@ impl RavenTerminal {
 
     pub fn clear(&mut self) {
         self.lines.clear();
+    }
+
+    pub fn set_app_active(&mut self, active: bool) {
+        if !active && !self.stream_line.is_empty() {
+            let tail = core::mem::take(&mut self.stream_line);
+            self.push_line(&tail, Rgb::SKY_BLUE);
+        }
+        self.app_active = active;
+    }
+
+    pub fn stream_print(&mut self, text: &str, color: Rgb) {
+        for ch in text.chars() {
+            match ch {
+                '\r' => {}
+                '\n' => {
+                    let line = core::mem::take(&mut self.stream_line);
+                    self.push_line(&line, color);
+                }
+                c if c.is_ascii() && !c.is_ascii_control() => {
+                    self.stream_line.push(c);
+                    if self.stream_line.len() >= self.max_cols {
+                        let line = core::mem::take(&mut self.stream_line);
+                        self.push_line(&line, color);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn stream_backspace(&mut self) {
+        self.stream_line.pop();
     }
 
     pub fn push_char(&mut self, ch: char) {
@@ -165,7 +201,7 @@ impl RavenTerminal {
         canvas.draw_text(
             self.x + PAD_X,
             self.y + 9,
-            "> RAVEN TERMINAL // skyhawk-sh A003",
+            "> RAVEN TERMINAL // skyhawk-sh A004",
             1,
             Rgb::SKY_BLUE,
         );
@@ -192,7 +228,15 @@ impl RavenTerminal {
             cy += LINE_H;
         }
 
-        self.render_prompt_line(canvas);
+        if self.app_active {
+            canvas.draw_text(text_x, cy, &self.stream_line, 1, Rgb::SKY_BLUE);
+            let cursor_x = text_x + self.stream_line.len() * CHAR_W;
+            if cursor_x + 6 < self.x + self.w - PAD_X {
+                canvas.fill_rect(cursor_x, cy, 5, 8, Rgb::BORDER_GLOW);
+            }
+        } else {
+            self.render_prompt_line(canvas);
+        }
     }
 
     /// Redraw only the active prompt line (used on typing & 500 ms cursor blink).

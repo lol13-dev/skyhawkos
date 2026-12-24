@@ -115,7 +115,7 @@ pub fn validate_payload(root: &Path) -> PayloadCheck {
 
     let summary = if bootx64_ok && kernel_ok && initrd_ok && config_ok {
         format!(
-            "All A003 UEFI binaries verified (BOOTX64: {} KiB, kernel: {} KiB, initrd: {} KiB)",
+            "All A004 UEFI binaries verified (BOOTX64: {} KiB, kernel: {} KiB, initrd: {} KiB)",
             bootx64_bytes / 1024,
             kernel_bytes / 1024,
             initrd_bytes / 1024
@@ -142,9 +142,9 @@ pub fn scan_targets() -> Vec<DriveTarget> {
     let mut targets = Vec::new();
 
     #[cfg(windows)]
-    let preview_path = PathBuf::from(r"C:\skyhawkOS\stage-A003");
+    let preview_path = PathBuf::from(r"C:\skyhawkOS\stage-A004");
     #[cfg(not(windows))]
-    let preview_path = PathBuf::from("build/stage-A003");
+    let preview_path = PathBuf::from("build/stage-A004");
 
     targets.push(DriveTarget {
         label: format!(
@@ -185,7 +185,7 @@ pub fn scan_targets() -> Vec<DriveTarget> {
     targets
 }
 
-/// Copy the A003 UEFI payload to `dest_root` and verify every file via read-back FNV-1a checksum.
+/// Copy the A004 UEFI payload to `dest_root` and verify every file via read-back FNV-1a checksum.
 pub fn stage_uefi_payload(
     payload_root: &Path,
     dest_root: &Path,
@@ -222,17 +222,17 @@ pub fn stage_uefi_payload(
         ("EFI/BOOT/BOOTX64.EFI", "Limine x86_64 UEFI Bootloader"),
         (
             "boot/skyhawk-kernel",
-            "skyhawkOS A003 Kernel (90% Rust + 10% C++23)",
+            "skyhawkOS A004 Kernel (90% Rust + 10% C++23)",
         ),
         (
             "boot/initrd.tar",
-            "skyhawkOS A003 Initrd USTAR VFS (hello.exe + sysinfo.exe)",
+            "skyhawkOS A004 Initrd USTAR VFS (hello.exe + sysinfo.exe)",
         ),
         ("boot/limine/limine.conf", "Limine Boot Configuration"),
     ];
 
     let mut manifest = String::from(
-        "skyhawkOS A003 (Alpha Initrd VFS & Multitasking) — UEFI Boot-Bridge Manifest\r\n\
+        "skyhawkOS A004 (Alpha Preemptive APIC & Win32 ABI) — UEFI Boot-Bridge Manifest\r\n\
          ==============================================================\r\n",
     );
 
@@ -339,7 +339,7 @@ pub fn stage_uefi_payload(
         "\r\nIntel MacBook Pro (A1707) Bare-Metal Boot Steps:\r\n\
          1. Safely eject the FAT32 USB drive.\r\n\
          2. Plug into the MacBook Pro and power on while holding Option (Alt).\r\n\
-         3. Select 'EFI Boot' -> Limine boots skyhawkOS A003 without touching macOS.\r\n",
+         3. Select 'EFI Boot' -> Limine boots skyhawkOS A004 without touching macOS.\r\n",
     );
 
     let manifest_path = dest_root.join("skyhawk-manifest.txt");

@@ -1,4 +1,5 @@
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use spin::Mutex;
 use x86_64::instructions::port::Port;
 
 const PS2_DATA_PORT: u16 = 0x60;
@@ -11,6 +12,12 @@ const RING_MASK: usize = RING_SIZE - 1;
 static SCANCODE_RING: [AtomicU8; RING_SIZE] = [const { AtomicU8::new(0) }; RING_SIZE];
 static RING_HEAD: AtomicUsize = AtomicUsize::new(0);
 static RING_TAIL: AtomicUsize = AtomicUsize::new(0);
+static KBD_STATE: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
+
+/// Drain raw PS/2 scancodes using shared modifier state.
+pub fn poll_event() -> Option<KeyEvent> {
+    KBD_STATE.lock().poll_event()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyEvent {

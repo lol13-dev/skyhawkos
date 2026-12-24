@@ -1,9 +1,9 @@
 # ============================================================================
-# skyhawkOS A002 — Master Build & QEMU Orchestration
+# skyhawkOS A003 — Master Build & QEMU Orchestration
 # Architect : Spencer (Co-developed with Gemini 4 Helium & Gemini 4 Neon)
 # ============================================================================
 
-VERSION        := A002
+VERSION        := A003
 KERNEL_NAME    := skyhawk-kernel
 KERNEL_DIR     := kernel
 BUILD_DIR      := build
@@ -11,6 +11,13 @@ ISO_ROOT       := $(BUILD_DIR)/iso_root
 LIMINE_DIR     := $(BUILD_DIR)/limine
 ISO_FILE       := $(BUILD_DIR)/skyhawkOS-$(VERSION).iso
 WIN_STAGE_DIR  := build/win-installer
+MINGW_CC       := x86_64-w64-mingw32-gcc
+MINGW_CFLAGS   := -O2 -Wall -Wextra -Werror -nostdlib -fno-builtin \
+                  -fno-tree-loop-distribute-patterns -fno-stack-protector \
+                  -mno-stack-arg-probe -mno-mmx -mno-sse -mno-sse2 \
+                  -Wl,--entry=mainCRTStartup -Wl,--subsystem,console -Wl,--dynamicbase
+INITRD_DIR     := $(BUILD_DIR)/initrd
+INITRD_TAR     := $(BUILD_DIR)/initrd.tar
 
 TARGET         := x86_64-unknown-none
 PROFILE        ?= release
@@ -51,7 +58,7 @@ QEMU_CPU       ?= qemu64,+smep,+smap,+umip
 QEMU_COMMON    := -M q35 -cpu $(QEMU_CPU) -m 512M -vga std -serial stdio -no-reboot -no-shutdown \
                   -cdrom $(ISO_FILE) -boot d
 
-.PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer
+.PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer initrd
 
 all: iso
 
@@ -72,12 +79,24 @@ $(LIMINE_DIR)/limine:
 
 limine: $(LIMINE_DIR)/limine
 
-iso: kernel limine
+initrd: $(INITRD_TAR)
+
+$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/README.txt
+	@echo "[APPS ] Cross-compiling Ring-3 Windows x64 .exe apps via $(MINGW_CC)..."
+	mkdir -p $(INITRD_DIR)
+	$(MINGW_CC) $(MINGW_CFLAGS) apps/hello.c   -o $(INITRD_DIR)/hello.exe   -lkernel32
+	$(MINGW_CC) $(MINGW_CFLAGS) apps/sysinfo.c -o $(INITRD_DIR)/sysinfo.exe -lkernel32
+	cp -v apps/README.txt $(INITRD_DIR)/README.txt
+	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe
+	@echo "[OK   ] Packed $(INITRD_TAR) successfully."
+
+iso: kernel limine $(INITRD_TAR)
 	@echo "[ISO  ] Staging hybrid UEFI + BIOS image -> $(ISO_FILE)"
 	rm -rf $(ISO_ROOT)
 	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/EFI/BOOT
 
 	cp -v $(KERNEL_BIN) $(ISO_ROOT)/boot/$(KERNEL_NAME)
+	cp -v $(INITRD_TAR) $(ISO_ROOT)/boot/initrd.tar
 	cp -v limine.conf $(ISO_ROOT)/boot/limine/limine.conf
 	cp -v $(LIMINE_DIR)/limine-bios.sys \
 	      $(LIMINE_DIR)/limine-bios-cd.bin \
@@ -129,5 +148,6 @@ installer: iso
 	cp -v installer-win32/target/x86_64-pc-windows-gnu/release/skyhawk-setup.exe $(WIN_STAGE_DIR)/skyhawk-setup.exe
 	cp -v build/iso_root/EFI/BOOT/BOOTX64.EFI $(WIN_STAGE_DIR)/payload/EFI/BOOT/
 	cp -v build/iso_root/boot/skyhawk-kernel $(WIN_STAGE_DIR)/payload/boot/
+	cp -v build/iso_root/boot/initrd.tar $(WIN_STAGE_DIR)/payload/boot/
 	cp -v build/iso_root/boot/limine/limine.conf $(WIN_STAGE_DIR)/payload/boot/limine/
 	@echo "[OK   ] Ready! Launch with: ./$(WIN_STAGE_DIR)/skyhawk-setup.exe"

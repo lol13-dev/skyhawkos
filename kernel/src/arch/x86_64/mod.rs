@@ -2,6 +2,7 @@ pub mod gdt;
 pub mod idt;
 pub mod memory;
 pub mod pic;
+pub mod sched;
 pub mod security;
 pub mod syscall;
 
@@ -91,6 +92,8 @@ extern "C" {
     pub fn skyhawk_syscall_entry();
     pub fn skyhawk_run_ring3(user_rip: u64, user_rsp: u64, kstack_top: u64, user_cr3: u64) -> u64;
     pub fn skyhawk_exit_ring3(exit_code: u64) -> !;
+    pub fn skyhawk_context_switch(old_rsp_out: *mut u64, new_rsp: u64);
+    pub fn skyhawk_task_trampoline();
 }
 
 /// Initialize core x86_64 CPU tables (GDT + TSS/IST1 + 256-entry IDT) and run a

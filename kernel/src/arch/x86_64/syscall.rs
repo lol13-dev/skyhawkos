@@ -122,6 +122,17 @@ pub extern "C" fn skyhawk_syscall_dispatch(frame: &mut SyscallFrame) {
         n if n == win32_syscalls::SYS_WIN32_GET_PROC_HEAP as u64 => {
             frame.rax = win32_syscalls::win32_get_process_heap();
         }
+        n if n == win32_syscalls::SYS_WIN32_GET_TICK_COUNT64 as u64 => {
+            frame.rax = win32_syscalls::syscall_get_tick_count64();
+        }
+        n if n == win32_syscalls::SYS_WIN32_VIRTUAL_ALLOC as u64 => {
+            frame.rax = win32_syscalls::syscall_virtual_alloc(
+                frame.rdi,
+                frame.rsi as usize,
+                frame.rdx as u32,
+                frame.r10 as u32,
+            );
+        }
         unknown => {
             crate::serial_println!("[SYS ] Unknown syscall #{} from Ring-3", unknown);
             frame.rax = u64::MAX;

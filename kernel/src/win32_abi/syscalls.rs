@@ -1,7 +1,10 @@
 use alloc::string::String;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
+use crate::arch::x86_64::memory::{
+    alloc_zeroed_frame, free_frame, map_page, unmap_page, PageFlags, PAGE_SIZE,
+};
 use crate::arch::x86_64::security::{copy_from_user, copy_to_user};
 
 // Standard Win32 console handle constants
@@ -23,12 +26,27 @@ pub const SYS_WIN32_GET_LAST_ERROR: u32 = 104;
 pub const SYS_WIN32_SET_LAST_ERROR: u32 = 105;
 pub const SYS_WIN32_EXIT_PROCESS: u32 = 106;
 pub const SYS_WIN32_GET_PROC_HEAP: u32 = 107;
+pub const SYS_WIN32_GET_TICK_COUNT64: u32 = 108;
+pub const SYS_WIN32_VIRTUAL_ALLOC: u32 = 109;
+
+const PAGE_READONLY: u32 = 0x02;
+const PAGE_READWRITE: u32 = 0x04;
+
+/// Per-process lower-half region for Ring-3 `VirtualAlloc`.
+const USER_VALLOC_BASE: u64 = 0x0000_0080_1000_0000;
+const USER_VALLOC_LIMIT: u64 = 0x0000_0080_2000_0000;
+const MAX_SINGLE_VALLOC: usize = 4 * 1024 * 1024;
 
 const PROCESS_HEAP_HANDLE: u64 = 0x0000_0000_534B_4850; // "SKHP"
 
 static LAST_ERROR: AtomicU32 = AtomicU32::new(0);
 static LAST_EXIT_CODE: AtomicU32 = AtomicU32::new(0);
 static STDOUT_CAPTURE: Mutex<String> = Mutex::new(String::new());
+static NEXT_USER_VALLOC: AtomicU64 = AtomicU64::new(USER_VALLOC_BASE);
+
+pub fn reset_process_valloc() {
+    NEXT_USER_VALLOC.store(USER_VALLOC_BASE, Ordering::Release);
+}
 
 pub fn clear_stdout_capture() {
     STDOUT_CAPTURE.lock().clear();
@@ -149,6 +167,70 @@ pub fn syscall_write_file(
     1 // TRUE
 }
 
+/// Ring-3 `KERNEL32.dll!GetTickCount64` returns milliseconds since boot.
+pub fn syscall_get_tick_count64() -> u64 {
+    crate::arch::x86_64::pic::ticks().saturating_mul(10)
+}
+
+/// Ring-3 `KERNEL32.dll!VirtualAlloc` maps strict-W^X pages in the active private CR3.
+pub fn syscall_virtual_alloc(
+    _requested_addr: u64,
+    size: usize,
+    _alloc_type: u32,
+    protect: u32,
+) -> u64 {
+    if size == 0 || size > MAX_SINGLE_VALLOC {
+        LAST_ERROR.store(87, Ordering::Relaxed);
+        return 0;
+    }
+
+    let flags = match protect {
+        PAGE_READONLY => PageFlags::PRESENT | PageFlags::USER | PageFlags::NO_EXECUTE,
+        PAGE_READWRITE => {
+            PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE | PageFlags::NO_EXECUTE
+        }
+        _ => {
+            LAST_ERROR.store(5, Ordering::Relaxed);
+            return 0;
+        }
+    };
+
+    let pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    let total_bytes = (pages * PAGE_SIZE) as u64;
+    let base = NEXT_USER_VALLOC.fetch_add(total_bytes, Ordering::SeqCst);
+
+    if base.checked_add(total_bytes).map_or(true, |end| end > USER_VALLOC_LIMIT) {
+        LAST_ERROR.store(8, Ordering::Relaxed);
+        return 0;
+    }
+
+    for i in 0..pages {
+        let virt = base + (i * PAGE_SIZE) as u64;
+        let Some(phys) = alloc_zeroed_frame() else {
+            for undo in 0..i {
+                if let Ok(p) = unmap_page(base + (undo * PAGE_SIZE) as u64) {
+                    free_frame(p);
+                }
+            }
+            LAST_ERROR.store(8, Ordering::Relaxed);
+            return 0;
+        };
+        if map_page(virt, phys, flags).is_err() {
+            free_frame(phys);
+            for undo in 0..i {
+                if let Ok(p) = unmap_page(base + (undo * PAGE_SIZE) as u64) {
+                    free_frame(p);
+                }
+            }
+            LAST_ERROR.store(8, Ordering::Relaxed);
+            return 0;
+        }
+    }
+
+    LAST_ERROR.store(0, Ordering::Relaxed);
+    base
+}
+
 /// Resolve a `KERNEL32.dll` import into `(syscall_number, win64_arg_count)` so the PE32+
 /// loader emits a Ring-3 `SYSCALL` thunk instead of patching a Ring-0 address into the IAT.
 pub fn resolve_import_syscall(dll_name: &str, symbol_name: &str) -> Option<(u32, usize)> {
@@ -165,6 +247,8 @@ pub fn resolve_import_syscall(dll_name: &str, symbol_name: &str) -> Option<(u32,
         "SetLastError" => Some((SYS_WIN32_SET_LAST_ERROR, 1)),
         "ExitProcess" => Some((SYS_WIN32_EXIT_PROCESS, 1)),
         "GetProcessHeap" => Some((SYS_WIN32_GET_PROC_HEAP, 0)),
+        "GetTickCount64" => Some((SYS_WIN32_GET_TICK_COUNT64, 0)),
+        "VirtualAlloc" => Some((SYS_WIN32_VIRTUAL_ALLOC, 4)),
         _ => None,
     }
 }

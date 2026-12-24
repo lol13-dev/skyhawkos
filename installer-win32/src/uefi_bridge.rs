@@ -16,15 +16,17 @@ pub struct PayloadCheck {
     pub root: PathBuf,
     pub bootx64_ok: bool,
     pub kernel_ok: bool,
+    pub initrd_ok: bool,
     pub config_ok: bool,
     pub bootx64_bytes: u64,
     pub kernel_bytes: u64,
+    pub initrd_bytes: u64,
     pub summary: String,
 }
 
 impl PayloadCheck {
     pub fn all_ok(&self) -> bool {
-        self.bootx64_ok && self.kernel_ok && self.config_ok
+        self.bootx64_ok && self.kernel_ok && self.initrd_ok && self.config_ok
     }
 }
 
@@ -78,10 +80,11 @@ pub fn detect_payload_root() -> PathBuf {
     PathBuf::from("payload")
 }
 
-/// Validate `EFI/BOOT/BOOTX64.EFI` (`MZ`), `boot/skyhawk-kernel` (`\x7FELF`), and `limine.conf`.
+/// Validate the UEFI bootloader, kernel, USTAR initrd, and Limine configuration.
 pub fn validate_payload(root: &Path) -> PayloadCheck {
     let bootx64_path = root.join("EFI").join("BOOT").join("BOOTX64.EFI");
     let kernel_path = root.join("boot").join("skyhawk-kernel");
+    let initrd_path = root.join("boot").join("initrd.tar");
     let config_path = root.join("boot").join("limine").join("limine.conf");
 
     let (bootx64_ok, bootx64_bytes) = match fs::read(&bootx64_path) {
@@ -97,16 +100,25 @@ pub fn validate_payload(root: &Path) -> PayloadCheck {
         Err(_) => (false, 0),
     };
 
+    let (initrd_ok, initrd_bytes) = match fs::read(&initrd_path) {
+        Ok(data) => (
+            data.len() >= 512 && &data[257..262] == b"ustar",
+            data.len() as u64,
+        ),
+        Err(_) => (false, 0),
+    };
+
     let config_ok = match fs::read_to_string(&config_path) {
         Ok(text) => text.contains("skyhawk-kernel"),
         Err(_) => false,
     };
 
-    let summary = if bootx64_ok && kernel_ok && config_ok {
+    let summary = if bootx64_ok && kernel_ok && initrd_ok && config_ok {
         format!(
-            "All A002 UEFI binaries verified (BOOTX64.EFI: {} KiB, kernel: {} KiB)",
+            "All A003 UEFI binaries verified (BOOTX64: {} KiB, kernel: {} KiB, initrd: {} KiB)",
             bootx64_bytes / 1024,
-            kernel_bytes / 1024
+            kernel_bytes / 1024,
+            initrd_bytes / 1024
         )
     } else {
         "Missing or invalid payload files. Run `make installer` in WSL first.".to_string()
@@ -116,9 +128,11 @@ pub fn validate_payload(root: &Path) -> PayloadCheck {
         root: root.to_path_buf(),
         bootx64_ok,
         kernel_ok,
+        initrd_ok,
         config_ok,
         bootx64_bytes,
         kernel_bytes,
+        initrd_bytes,
         summary,
     }
 }
@@ -128,9 +142,9 @@ pub fn scan_targets() -> Vec<DriveTarget> {
     let mut targets = Vec::new();
 
     #[cfg(windows)]
-    let preview_path = PathBuf::from(r"C:\skyhawkOS\stage-A002");
+    let preview_path = PathBuf::from(r"C:\skyhawkOS\stage-A003");
     #[cfg(not(windows))]
-    let preview_path = PathBuf::from("build/stage-A002");
+    let preview_path = PathBuf::from("build/stage-A003");
 
     targets.push(DriveTarget {
         label: format!(
@@ -171,7 +185,7 @@ pub fn scan_targets() -> Vec<DriveTarget> {
     targets
 }
 
-/// Copy the A002 UEFI payload to `dest_root` and verify every file via read-back FNV-1a checksum.
+/// Copy the A003 UEFI payload to `dest_root` and verify every file via read-back FNV-1a checksum.
 pub fn stage_uefi_payload(
     payload_root: &Path,
     dest_root: &Path,
@@ -204,14 +218,21 @@ pub fn stage_uefi_payload(
     logs.push(format!("[INIT ] Source : {}", payload_root.display()));
     logs.push(format!("[INIT ] Target : {}", dest_root.display()));
 
-    let files: [(&str, &str); 3] = [
+    let files: [(&str, &str); 4] = [
         ("EFI/BOOT/BOOTX64.EFI", "Limine x86_64 UEFI Bootloader"),
-        ("boot/skyhawk-kernel", "skyhawkOS A002 Kernel (90% Rust + 10% C++23)"),
+        (
+            "boot/skyhawk-kernel",
+            "skyhawkOS A003 Kernel (90% Rust + 10% C++23)",
+        ),
+        (
+            "boot/initrd.tar",
+            "skyhawkOS A003 Initrd USTAR VFS (hello.exe + sysinfo.exe)",
+        ),
         ("boot/limine/limine.conf", "Limine Boot Configuration"),
     ];
 
     let mut manifest = String::from(
-        "skyhawkOS A002 (Alpha Ring-3 Isolation) — UEFI Boot-Bridge Manifest\r\n\
+        "skyhawkOS A003 (Alpha Initrd VFS & Multitasking) — UEFI Boot-Bridge Manifest\r\n\
          ==============================================================\r\n",
     );
 
@@ -318,7 +339,7 @@ pub fn stage_uefi_payload(
         "\r\nIntel MacBook Pro (A1707) Bare-Metal Boot Steps:\r\n\
          1. Safely eject the FAT32 USB drive.\r\n\
          2. Plug into the MacBook Pro and power on while holding Option (Alt).\r\n\
-         3. Select 'EFI Boot' -> Limine boots skyhawkOS A002 without touching macOS.\r\n",
+         3. Select 'EFI Boot' -> Limine boots skyhawkOS A003 without touching macOS.\r\n",
     );
 
     let manifest_path = dest_root.join("skyhawk-manifest.txt");

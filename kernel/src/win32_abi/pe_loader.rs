@@ -400,11 +400,18 @@ pub fn load_pe32_plus_ring3(raw_pe: &[u8], load_base: u64) -> Result<LoadedPeIma
         let raw_ptr = read_u32(raw_pe, s_off + 20)? as usize;
         let characteristics = read_u32(raw_pe, s_off + 36)?;
         if raw_size > 0 {
-            let src_end = raw_ptr.checked_add(raw_size).ok_or(PeLoadError::InvalidSectionTable)?;
-            let src = raw_pe.get(raw_ptr..src_end).ok_or(PeLoadError::InvalidSectionTable)?;
-            if let Err(e) = write_frames(&frames, virtual_addr, src) {
-                free_all(&mut frames);
-                return Err(e);
+            let copy_len = if virtual_size > 0 {
+                raw_size.min(virtual_size)
+            } else {
+                raw_size
+            };
+            if copy_len > 0 {
+                let src_end = raw_ptr.checked_add(copy_len).ok_or(PeLoadError::InvalidSectionTable)?;
+                let src = raw_pe.get(raw_ptr..src_end).ok_or(PeLoadError::InvalidSectionTable)?;
+                if let Err(e) = write_frames(&frames, virtual_addr, src) {
+                    free_all(&mut frames);
+                    return Err(e);
+                }
             }
         }
         let span = virtual_size.max(raw_size);

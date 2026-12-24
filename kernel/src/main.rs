@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod arch;
 mod drivers;
+mod fs;
 mod power;
 mod serial;
 mod win32_abi;
@@ -13,7 +14,8 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use limine::memory_map::EntryType;
 use limine::request::{
-    FramebufferRequest, HhdmRequest, MemoryMapRequest, RequestsEndMarker, RequestsStartMarker,
+    FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, RequestsEndMarker,
+    RequestsStartMarker,
 };
 use limine::BaseRevision;
 
@@ -40,6 +42,10 @@ static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 #[used]
 #[link_section = ".requests"]
 static MEMORY_MAP_REQUEST: MemoryMapRequest = MemoryMapRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
 
 #[used]
 #[link_section = ".requests_end_marker"]
@@ -135,7 +141,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A002 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for A003 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -420,7 +426,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A002)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A003)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -586,7 +592,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A002", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS A003", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -637,7 +643,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A002 // RING-3 & CR3 DIAGNOSTICS",
+        "SKYHAWKOS A003 // VFS & MULTITASKING DIAG",
         2,
         Rgb::SKY_BLUE,
     );
@@ -813,6 +819,28 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(lx, row_y + 92, line.as_str(), 1, win32_color);
 }
 
+static PREXURE_DAEMON_TICKS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+static IDLE_WORKER_TICKS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+fn prexure_daemon_task(smc_present: u64) -> ! {
+    loop {
+        PREXURE_DAEMON_TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if smc_present != 0 {
+            let _ = power::applesmc::probe_and_sample();
+        }
+        arch::x86_64::sched::sleep_ticks(arch::x86_64::pic::PIT_HZ);
+    }
+}
+
+fn idle_worker_task(_arg: u64) -> ! {
+    loop {
+        IDLE_WORKER_TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        arch::x86_64::sched::sleep_ticks(10);
+    }
+}
+
 fn execute_raven_command(
     cmd: &str,
     term: &mut desktop_raven::terminal::RavenTerminal,
@@ -830,17 +858,108 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A002 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS A003 commands:", Rgb::SKY_BLUE);
             term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
             term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
             term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
             term.push_line("  prexure [eco|bal|perf] - Inspect or switch PreXure profile", Rgb::TEXT_MAIN);
             term.push_line("  exe                  - Run live PE32+ (.exe) Win64 ABI test", Rgb::TEXT_MAIN);
+            term.push_line("  ls                   - List files mounted in /initrd", Rgb::TEXT_MAIN);
+            term.push_line("  cat <file>           - Display a text file from /initrd", Rgb::TEXT_MAIN);
+            term.push_line("  run <app.exe>        - Launch a real Windows PE32+ .exe in Ring 3", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A002 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A003 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
+            term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
+        }
+        "ls" => {
+            let entries = fs::list();
+            if entries.is_empty() {
+                term.push_line("/initrd is empty (no initrd.tar module loaded).", Rgb::AMBER);
+            } else {
+                term.push_line("Files in /initrd:", Rgb::SKY_BLUE);
+                for (name, len) in entries {
+                    let kind = if name.ends_with(".exe") { "PE32+" } else { "FILE " };
+                    term.push_line(
+                        &alloc::format!("  [{}]  {:18}  {:>6} bytes", kind, name, len),
+                        Rgb::TEXT_MAIN,
+                    );
+                }
+            }
+        }
+        "cat" => {
+            let Some(target) = parts.next() else {
+                term.push_line("Usage: cat <filename>  (e.g. cat README.txt)", Rgb::AMBER);
+                return false;
+            };
+            match fs::read(target) {
+                Some(bytes) => {
+                    if let Ok(text) = core::str::from_utf8(bytes) {
+                        for line in text.lines() {
+                            term.push_line(line, Rgb::TEXT_MAIN);
+                        }
+                    } else {
+                        term.push_line(
+                            &alloc::format!("'{}' is a binary file ({} bytes). Use: run {}", target, bytes.len(), target),
+                            Rgb::AMBER,
+                        );
+                    }
+                }
+                None => term.push_line(&alloc::format!("File not found: {}", target), Rgb::ROSE),
+            }
+        }
+        "run" => {
+            let Some(target) = parts.next() else {
+                term.push_line("Usage: run <app.exe>  (e.g. run hello.exe | run sysinfo.exe)", Rgb::AMBER);
+                return false;
+            };
+            let Some(bytes) = fs::read(target) else {
+                term.push_line(&alloc::format!("Executable not found in /initrd: {}", target), Rgb::ROSE);
+                return false;
+            };
+
+            term.push_line(
+                &alloc::format!("Loading '{}' ({} bytes) into isolated Ring-3 CR3...", target, bytes.len()),
+                Rgb::TEXT_MUTED,
+            );
+            match win32_abi::run_pe32_plus(target, bytes) {
+                Ok(res) => {
+                    for line in res.stdout.lines() {
+                        term.push_line(line, Rgb::SKY_BLUE);
+                    }
+                    let leak_col = if res.leaked_frames == 0 { Rgb::EMERALD } else { Rgb::ROSE };
+                    if let Some(vec) = res.fault_vector {
+                        term.push_line(
+                            &alloc::format!(
+                                "[BLOCKED] '{}' trapped fault vector {} (CR3=0x{:012X}, leaked={} frames)",
+                                target, vec, res.cr3_phys, res.leaked_frames
+                            ),
+                            Rgb::AMBER,
+                        );
+                    } else {
+                        term.push_line(
+                            &alloc::format!(
+                                "[PASS] '{}' CPL=3 CR3=0x{:012X} exit={} reloc={} IAT={} (leaked={} frames)",
+                                target,
+                                res.cr3_phys,
+                                res.exit_code,
+                                res.relocs_applied,
+                                res.imports_resolved,
+                                res.leaked_frames
+                            ),
+                            leak_col,
+                        );
+                    }
+                }
+                Err(err) => {
+                    term.push_line(
+                        &alloc::format!("[FAIL] Could not run '{}': {:?}", target, err),
+                        Rgb::ROSE,
+                    );
+                }
+            }
         }
         "cpu" => {
             let vendor_bytes: [u8; 12] = core::array::from_fn(|i| telemetry.cpu.vendor[i] as u8);
@@ -969,7 +1088,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A002 (Alpha Ring-3 & CR3 Isolation) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS A003 (Alpha Initrd VFS & Multitasking) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -1073,6 +1192,41 @@ fn execute_raven_command(
                 Err(e) => term.push_line(&alloc::format!("[FAIL] {}", e), Rgb::ROSE),
             }
         }
+        "ps" => {
+            let (tasks, total_sw) = arch::x86_64::sched::snapshot();
+            term.push_line("PID  STATE     SWITCHES  CR3             NAME", Rgb::SKY_BLUE);
+            for t in &tasks {
+                let col = match t.state {
+                    arch::x86_64::sched::TaskState::Running => Rgb::EMERALD,
+                    arch::x86_64::sched::TaskState::Ready => Rgb::SKY_BLUE,
+                    arch::x86_64::sched::TaskState::Sleeping => Rgb::TEXT_MAIN,
+                };
+                term.push_line(
+                    &alloc::format!(
+                        "{:>3}  {:<8}  {:>8}  0x{:012X}  {}",
+                        t.id,
+                        t.state.as_str(),
+                        t.switches,
+                        t.cr3_phys,
+                        t.name
+                    ),
+                    col,
+                );
+            }
+            let prex_ticks =
+                PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            let idle_ticks =
+                IDLE_WORKER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            term.push_line(
+                &alloc::format!(
+                    "Total switches: {} | prexure-d: {} ticks | idle-worker: {} ticks",
+                    total_sw,
+                    prex_ticks,
+                    idle_ticks
+                ),
+                Rgb::TEXT_MUTED,
+            );
+        }
         "clear" | "cls" => {
             term.clear();
         }
@@ -1092,7 +1246,7 @@ pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A002 (Alpha Security & Ring-3 Isolation)");
+    serial_println!("  skyhawkOS A003 (Alpha Initrd VFS & Multitasking)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -1112,6 +1266,12 @@ pub extern "C" fn kmain() -> ! {
         (Some(hhdm), Some(mmap)) => arch::x86_64::memory::init(hhdm.offset(), mmap),
         _ => arch::x86_64::memory::MemoryReport::default(),
     };
+
+    if let Some(mod_resp) = MODULE_REQUEST.get_response() {
+        let _ = fs::init(mod_resp.modules());
+    } else {
+        serial_println!("[FS  ] No Limine initrd module attached.");
+    }
 
     arch::x86_64::pic::init();
     let win32_report = if mem_report.heap_verified {
@@ -1224,9 +1384,32 @@ pub extern "C" fn kmain() -> ! {
     }
 
     serial_println!("[UI  ] desktop-raven interactive terminal online.");
-    serial_println!("[OK  ] skyhawkOS A002 online — click QEMU window and type 'help'");
+    serial_println!("[OK  ] skyhawkOS A003 online — click QEMU window and type 'help'");
+
+    arch::x86_64::sched::init();
+    let smc_arg = if telemetry.power.smc.present { 1u64 } else { 0u64 };
+    let pid_prex =
+        arch::x86_64::sched::spawn("prexure-d", prexure_daemon_task, smc_arg);
+    let pid_idle =
+        arch::x86_64::sched::spawn("idle-worker", idle_worker_task, 0);
 
     x86_64::instructions::interrupts::enable();
+
+    arch::x86_64::sched::yield_now();
+    let (tasks_now, boot_switches) = arch::x86_64::sched::snapshot();
+    let prex_ok =
+        PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let idle_ok =
+        IDLE_WORKER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    serial_println!(
+        "[SCHED] Multitasking online: {} tasks (prexure-d={:?}, idle-worker={:?}) | self-test switches={} prex={} idle={}",
+        tasks_now.len(),
+        pid_prex,
+        pid_idle,
+        boot_switches,
+        prex_ok,
+        idle_ok
+    );
 
     let mut kbd = drivers::keyboard::KeyboardState::new();
     let mut last_sec: u64 = 0;
@@ -1304,6 +1487,7 @@ pub extern "C" fn kmain() -> ! {
             }
         }
 
+        arch::x86_64::sched::yield_now();
         x86_64::instructions::hlt();
     }
 }

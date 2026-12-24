@@ -44,5 +44,5 @@ skyhawkOS/
 │       └── boot_bridge.rs            # Creates C:\skyhawkOS\skyhawk.img, copies BOOTX64.EFI, registers UEFI/BCD entry
 │
 └── build/                            # Output artifacts (gitignored)
-    ├── skyhawkOS-A002.iso            # Bootable UEFI + BIOS ISO for QEMU and USB-C MacBook testing
-    └── skyhawk-setup-A002.exe        # One-click Windows installer executable
+    ├── skyhawkOS-A003.iso            # Bootable UEFI + BIOS ISO for QEMU and USB-C MacBook testing
+    └── skyhawk-setup-A003.exe        # One-click Windows installer executable

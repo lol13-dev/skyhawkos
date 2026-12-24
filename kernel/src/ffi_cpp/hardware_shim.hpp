@@ -158,6 +158,8 @@ void     skyhawk_clac(void);
 void     skyhawk_syscall_entry(void);
 uint64_t skyhawk_run_ring3(uint64_t user_rip, uint64_t user_rsp, uint64_t kstack_top, uint64_t user_cr3);
 [[noreturn]] void skyhawk_exit_ring3(uint64_t exit_code);
+void     skyhawk_context_switch(uint64_t* old_rsp_out, uint64_t new_rsp);
+void     skyhawk_task_trampoline(void);
 
 /// Rust exception dispatcher invoked by skyhawk_isr_common.
 void     skyhawk_exception_dispatch(const InterruptFrame* frame);

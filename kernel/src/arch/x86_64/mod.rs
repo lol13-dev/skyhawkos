@@ -1,3 +1,4 @@
+pub mod apic;
 pub mod fpu;
 pub mod gdt;
 pub mod idt;
@@ -74,6 +75,8 @@ pub struct SyscallFrame {
 #[allow(dead_code)]
 extern "C" {
     pub static skyhawk_isr_stub_table: [usize; 48];
+    pub fn skyhawk_isr_64();
+    pub fn skyhawk_isr_255();
     pub fn skyhawk_load_gdt(gdtr: *const DescriptorTablePtr, code_sel: u16, data_sel: u16);
     pub fn skyhawk_load_tss(tss_sel: u16);
     pub fn skyhawk_load_idt(idtr: *const DescriptorTablePtr);

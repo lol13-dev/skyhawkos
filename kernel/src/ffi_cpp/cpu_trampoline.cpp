@@ -66,6 +66,8 @@ asm(
     "SKYHAWK_ISR_NOERR 45\n"
     "SKYHAWK_ISR_NOERR 46\n"
     "SKYHAWK_ISR_NOERR 47\n"
+    "SKYHAWK_ISR_NOERR 64\n"
+    "SKYHAWK_ISR_NOERR 255\n"
     "\n"
     ".balign 16\n"
     ".global skyhawk_isr_common\n"

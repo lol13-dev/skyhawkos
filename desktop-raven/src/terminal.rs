@@ -114,9 +114,9 @@ impl RavenTerminal {
 
     /// Tab-complete known shell commands.
     pub fn tab_complete(&mut self) {
-        const COMMANDS: [&str; 14] = [
-            "help", "ls", "cat ", "run ", "ps", "cpu", "mem", "prexure ", "sec", "ring3", "exe",
-            "uptime", "ver", "clear",
+        const COMMANDS: [&str; 15] = [
+            "help", "ls", "cat ", "run ", "ps", "cpu", "mem", "prexure ", "sec", "preempt",
+            "ring3", "exe", "uptime", "ver", "clear",
         ];
         if self.input.is_empty() {
             return;

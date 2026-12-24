@@ -4,7 +4,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CS};
 use super::{
-    skyhawk_isr_stub_table, skyhawk_load_idt, skyhawk_read_cr2, skyhawk_trigger_int3,
+    skyhawk_isr_64, skyhawk_isr_255, skyhawk_isr_stub_table, skyhawk_load_idt,
+    skyhawk_read_cr2, skyhawk_trigger_int3,
     DescriptorTablePtr, InterruptFrame,
 };
 
@@ -92,6 +93,10 @@ pub fn init() {
             let ist = if vec == 8 { DOUBLE_FAULT_IST_INDEX } else { 0 };
             table[vec].set_handler(stub_addr as u64, ist);
         }
+        table[super::apic::LAPIC_TIMER_VECTOR as usize]
+            .set_handler(skyhawk_isr_64 as *const () as usize as u64, 0);
+        table[super::apic::LAPIC_SPURIOUS_VECTOR as usize]
+            .set_handler(skyhawk_isr_255 as *const () as usize as u64, 0);
 
         let idtr = DescriptorTablePtr {
             limit: (size_of::<[IdtEntry; IDT_ENTRIES]>() - 1) as u16,
@@ -102,7 +107,7 @@ pub fn init() {
     }
 
     crate::serial_println!(
-        "[ARCH] 256-entry IDT loaded (48 vectors: 0..31 exceptions, 32..47 IRQs, #DF -> IST1)"
+        "[ARCH] 256-entry IDT loaded (50 vectors: 0..31 exceptions, 32..47 PIC IRQs, 64/255 LAPIC, #DF -> IST1)"
     );
 }
 
@@ -119,6 +124,18 @@ pub fn run_self_test() -> bool {
 
 #[no_mangle]
 pub extern "C" fn skyhawk_exception_dispatch(frame: &InterruptFrame) {
+    if frame.vector == super::apic::LAPIC_SPURIOUS_VECTOR as u64 {
+        super::apic::on_spurious();
+        return;
+    }
+
+    if frame.vector == super::apic::LAPIC_TIMER_VECTOR as u64 {
+        super::apic::send_eoi();
+        super::apic::on_timer_tick();
+        super::sched::on_apic_timer_tick(frame);
+        return;
+    }
+
     // Hardware IRQs (Vectors 32..47 -> PIC IRQ0..IRQ15)
     if frame.vector >= 32 && frame.vector < 48 {
         let irq = (frame.vector - 32) as u8;

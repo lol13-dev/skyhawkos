@@ -108,8 +108,12 @@ pub fn init() {
 
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments<'_>) {
-    let mut port = SERIAL1.lock();
-    let _ = port.write_fmt(args);
+    crate::arch::x86_64::sched::preempt_disable();
+    {
+        let mut port = SERIAL1.lock();
+        let _ = port.write_fmt(args);
+    }
+    crate::arch::x86_64::sched::preempt_enable();
 }
 
 #[macro_export]

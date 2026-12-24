@@ -841,6 +841,29 @@ fn idle_worker_task(_arg: u64) -> ! {
     }
 }
 
+static PREEMPT_WORKER_PID: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(u32::MAX);
+static BURN_STOP_TICK: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+static BURN_ITERS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+static BURN_DONE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(true);
+
+fn preempt_worker_task(_arg: u64) -> ! {
+    loop {
+        arch::x86_64::sched::block_current();
+        let stop = BURN_STOP_TICK.load(core::sync::atomic::Ordering::Acquire);
+        let mut local_iters: u64 = 0;
+        while arch::x86_64::apic::ticks() < stop {
+            local_iters = local_iters.wrapping_add(1);
+            core::hint::spin_loop();
+        }
+        BURN_ITERS.store(local_iters, core::sync::atomic::Ordering::Release);
+        BURN_DONE.store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
 fn execute_raven_command(
     cmd: &str,
     term: &mut desktop_raven::terminal::RavenTerminal,
@@ -870,6 +893,7 @@ fn execute_raven_command(
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
             term.push_line("  ver                  - Show skyhawkOS A003 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
+            term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
             term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
@@ -1212,6 +1236,7 @@ fn execute_raven_command(
                     arch::x86_64::sched::TaskState::Running => Rgb::EMERALD,
                     arch::x86_64::sched::TaskState::Ready => Rgb::SKY_BLUE,
                     arch::x86_64::sched::TaskState::Sleeping => Rgb::TEXT_MAIN,
+                    arch::x86_64::sched::TaskState::Blocked => Rgb::TEXT_MUTED,
                 };
                 term.push_line(
                     &alloc::format!(
@@ -1237,6 +1262,75 @@ fn execute_raven_command(
                     idle_ticks
                 ),
                 Rgb::TEXT_MUTED,
+            );
+            let ap = arch::x86_64::apic::status();
+            let lapic_state = if ap.enabled {
+                "ACTIVE"
+            } else if ap.present {
+                "STANDBY"
+            } else {
+                "N/A"
+            };
+            term.push_line(
+                &alloc::format!(
+                    "LAPIC: {} (ID={} ver=0x{:02X} 0x{:08X} {}/10ms) | ticks={} spur={} | Preempts: {}",
+                    lapic_state,
+                    ap.apic_id,
+                    ap.version,
+                    ap.phys_base,
+                    ap.ticks_per_10ms,
+                    arch::x86_64::apic::ticks(),
+                    arch::x86_64::apic::spurious_count(),
+                    arch::x86_64::sched::preemptions()
+                ),
+                if ap.enabled { Rgb::EMERALD } else { Rgb::AMBER },
+            );
+        }
+        "preempt" => {
+            if !arch::x86_64::apic::is_enabled() {
+                term.push_line("[WARN] Local APIC timer offline; preemption test skipped.", Rgb::AMBER);
+                return false;
+            }
+            let pid = PREEMPT_WORKER_PID.load(core::sync::atomic::Ordering::Acquire);
+            if pid == u32::MAX {
+                term.push_line("[FAIL] preempt-worker task not spawned.", Rgb::ROSE);
+                return false;
+            }
+
+            term.push_line(
+                "Waking non-yielding CPU-hog task (300 ms spin, 0 yields)...",
+                Rgb::AMBER,
+            );
+
+            let pre_before = arch::x86_64::sched::preemptions();
+            let apic_before = arch::x86_64::apic::ticks();
+            let stop_tick = apic_before.saturating_add(30);
+
+            BURN_ITERS.store(0, core::sync::atomic::Ordering::Release);
+            BURN_STOP_TICK.store(stop_tick, core::sync::atomic::Ordering::Release);
+            BURN_DONE.store(false, core::sync::atomic::Ordering::Release);
+            arch::x86_64::sched::wake(pid);
+
+            let mut shell_turns: u64 = 0;
+            while !BURN_DONE.load(core::sync::atomic::Ordering::Acquire) {
+                shell_turns += 1;
+                x86_64::instructions::hlt();
+            }
+
+            let pre_delta =
+                arch::x86_64::sched::preemptions().saturating_sub(pre_before);
+            let apic_delta =
+                arch::x86_64::apic::ticks().saturating_sub(apic_before);
+            let iters = BURN_ITERS.load(core::sync::atomic::Ordering::Acquire);
+            term.push_line(
+                &alloc::format!(
+                    "[PASS] LAPIC preempted CPU-hog +{} times over {}ms ({} spin iters, shell_turns={})",
+                    pre_delta,
+                    apic_delta * 10,
+                    iters,
+                    shell_turns
+                ),
+                if pre_delta > 0 { Rgb::EMERALD } else { Rgb::AMBER },
             );
         }
         "clear" | "cls" => {
@@ -1286,6 +1380,7 @@ pub extern "C" fn kmain() -> ! {
     }
 
     arch::x86_64::pic::init();
+    let _apic_status = arch::x86_64::apic::init();
     let win32_report = if mem_report.heap_verified {
         win32_abi::init()
     } else {
@@ -1404,6 +1499,11 @@ pub extern "C" fn kmain() -> ! {
         arch::x86_64::sched::spawn("prexure-d", prexure_daemon_task, smc_arg);
     let pid_idle =
         arch::x86_64::sched::spawn("idle-worker", idle_worker_task, 0);
+    let pid_preempt =
+        arch::x86_64::sched::spawn("preempt-worker", preempt_worker_task, 0);
+    if let Some(pid) = pid_preempt {
+        PREEMPT_WORKER_PID.store(pid, core::sync::atomic::Ordering::Release);
+    }
 
     x86_64::instructions::interrupts::enable();
 

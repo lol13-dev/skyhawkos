@@ -139,6 +139,8 @@ int32_t  skyhawk_oc_set_voltage_mv(uint8_t plane, int16_t offset_mv);
 
 // --- GDT / TSS / IDT / Control Registers & ISR Stubs (cpu_trampoline.cpp) ---
 extern const uintptr_t skyhawk_isr_stub_table[48];
+void     skyhawk_isr_64(void);
+void     skyhawk_isr_255(void);
 
 void     skyhawk_load_gdt(const DescriptorTablePtr* gdtr, uint16_t code_sel, uint16_t data_sel);
 void     skyhawk_load_tss(uint16_t tss_sel);

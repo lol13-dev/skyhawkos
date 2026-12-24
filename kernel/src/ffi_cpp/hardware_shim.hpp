@@ -158,8 +158,17 @@ void     skyhawk_clac(void);
 void     skyhawk_syscall_entry(void);
 uint64_t skyhawk_run_ring3(uint64_t user_rip, uint64_t user_rsp, uint64_t kstack_top, uint64_t user_cr3);
 [[noreturn]] void skyhawk_exit_ring3(uint64_t exit_code);
-void     skyhawk_context_switch(uint64_t* old_rsp_out, uint64_t new_rsp);
+void     skyhawk_context_switch(
+             uint64_t*   old_rsp_out,
+             uint64_t    new_rsp,
+             void*       old_fpu_out,
+             const void* new_fpu_in
+         );
 void     skyhawk_task_trampoline(void);
+
+void     skyhawk_fpu_init_hw(void);
+void     skyhawk_fpu_save(void* area);
+void     skyhawk_fpu_restore(const void* area);
 
 /// Rust exception dispatcher invoked by skyhawk_isr_common.
 void     skyhawk_exception_dispatch(const InterruptFrame* frame);

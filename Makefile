@@ -14,7 +14,7 @@ WIN_STAGE_DIR  := build/win-installer
 MINGW_CC       := x86_64-w64-mingw32-gcc
 MINGW_CFLAGS   := -O2 -Wall -Wextra -Werror -nostdlib -fno-builtin \
                   -fno-tree-loop-distribute-patterns -fno-stack-protector \
-                  -mno-stack-arg-probe -mno-mmx -mno-sse -mno-sse2 \
+                  -mno-stack-arg-probe \
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console -Wl,--dynamicbase
 INITRD_DIR     := $(BUILD_DIR)/initrd
 INITRD_TAR     := $(BUILD_DIR)/initrd.tar
@@ -81,13 +81,14 @@ limine: $(LIMINE_DIR)/limine
 
 initrd: $(INITRD_TAR)
 
-$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/README.txt
-	@echo "[APPS ] Cross-compiling Ring-3 Windows x64 .exe apps via $(MINGW_CC)..."
+$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/sse_test.c apps/README.txt
+	@echo "[APPS ] Cross-compiling Ring-3 Windows x64 .exe apps (SSE2 enabled) via $(MINGW_CC)..."
 	mkdir -p $(INITRD_DIR)
-	$(MINGW_CC) $(MINGW_CFLAGS) apps/hello.c   -o $(INITRD_DIR)/hello.exe   -lkernel32
-	$(MINGW_CC) $(MINGW_CFLAGS) apps/sysinfo.c -o $(INITRD_DIR)/sysinfo.exe -lkernel32
+	$(MINGW_CC) $(MINGW_CFLAGS) apps/hello.c    -o $(INITRD_DIR)/hello.exe    -lkernel32
+	$(MINGW_CC) $(MINGW_CFLAGS) apps/sysinfo.c  -o $(INITRD_DIR)/sysinfo.exe  -lkernel32
+	$(MINGW_CC) $(MINGW_CFLAGS) apps/sse_test.c -o $(INITRD_DIR)/sse_test.exe -lkernel32
 	cp -v apps/README.txt $(INITRD_DIR)/README.txt
-	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe
+	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe sse_test.exe
 	@echo "[OK   ] Packed $(INITRD_TAR) successfully."
 
 iso: kernel limine $(INITRD_TAR)

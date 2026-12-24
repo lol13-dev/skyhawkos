@@ -168,6 +168,11 @@ asm(
     "g_user_saved_rsp:   .quad 0\n"
     "g_ring3_return_rsp: .quad 0\n"
     "g_ring3_return_cr3: .quad 0\n"
+    ".global g_fpu_ready\n"
+    "g_fpu_ready:        .quad 0\n"
+    ".balign 16\n"
+    ".global g_clean_fxsave\n"
+    "g_clean_fxsave:     .skip 512\n"
     "\n"
     ".section .text\n"
     ".balign 16\n"
@@ -223,6 +228,10 @@ asm(
     "    pushq %r15\n"
     "    pushfq\n"
     "    cli\n"
+    "    cmpq $0, g_fpu_ready(%rip)\n"
+    "    je 1f\n"
+    "    fxrstor64 g_clean_fxsave(%rip)\n"
+    "1:\n"
     "    movq %rsp, g_ring3_return_rsp(%rip)\n"
     "    movq %rdx, g_syscall_kstack(%rip)\n"
     "    movq %cr3, %rax\n"
@@ -283,8 +292,16 @@ asm(
     "    pushq %r13\n"
     "    pushq %r14\n"
     "    pushq %r15\n"
+    "    testq %rdx, %rdx\n"
+    "    jz 1f\n"
+    "    fxsave64 (%rdx)\n"
+    "1:\n"
     "    movq %rsp, (%rdi)\n"
     "    movq %rsi, %rsp\n"
+    "    testq %rcx, %rcx\n"
+    "    jz 2f\n"
+    "    fxrstor64 (%rcx)\n"
+    "2:\n"
     "    popq %r15\n"
     "    popq %r14\n"
     "    popq %r13\n"
@@ -390,6 +407,43 @@ void skyhawk_stac(void) {
 
 void skyhawk_clac(void) {
     asm volatile(".byte 0x0f, 0x01, 0xca" ::: "cc", "memory");
+}
+
+extern uint8_t g_clean_fxsave[512];
+extern uint64_t g_fpu_ready;
+
+void skyhawk_fpu_init_hw(void) {
+    for (size_t i = 0; i < 512U; ++i) {
+        g_clean_fxsave[i] = 0U;
+    }
+    g_clean_fxsave[0] = 0x7FU;
+    g_clean_fxsave[1] = 0x03U;
+    g_clean_fxsave[24] = 0x80U;
+    g_clean_fxsave[25] = 0x1FU;
+
+    asm volatile(
+        "fninit\n\t"
+        "fxrstor64 (%0)\n\t"
+        "fxsave64 (%0)\n\t"
+        :
+        : "r"(g_clean_fxsave)
+        : "memory"
+    );
+    g_fpu_ready = 1ULL;
+}
+
+void skyhawk_fpu_save(void* area) {
+    if (area == nullptr) {
+        return;
+    }
+    asm volatile("fxsave64 (%0)" : : "r"(area) : "memory");
+}
+
+void skyhawk_fpu_restore(const void* area) {
+    if (area == nullptr) {
+        return;
+    }
+    asm volatile("fxrstor64 (%0)" : : "r"(area) : "memory");
 }
 
 } // extern "C"

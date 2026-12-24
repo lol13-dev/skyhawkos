@@ -3,6 +3,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use spin::Mutex;
 
+use super::fpu::{self, FxSaveArea};
 use super::memory::kernel_cr3;
 use super::pic::ticks;
 use super::{skyhawk_context_switch, skyhawk_task_trampoline};
@@ -44,6 +45,7 @@ struct Task {
     cr3_phys: u64,
     switches: u64,
     wake_tick: u64,
+    fpu: FxSaveArea,
     _stack: Option<Box<[u8]>>,
 }
 
@@ -79,6 +81,7 @@ pub fn init() {
         cr3_phys: kernel_cr3(),
         switches: 1,
         wake_tick: 0,
+        fpu: fpu::clean_area(),
         _stack: None,
     });
     sched.current = 0;
@@ -124,6 +127,7 @@ pub fn spawn(name: &'static str, entry: fn(u64) -> !, arg: u64) -> Option<u32> {
                     cr3_phys: kernel_cr3(),
                     switches: 0,
                     wake_tick: 0,
+                    fpu: fpu::clean_area(),
                     _stack: Some(stack),
                 });
                 sched.count += 1;
@@ -141,7 +145,7 @@ pub fn spawn(name: &'static str, entry: fn(u64) -> !, arg: u64) -> Option<u32> {
 }
 
 fn perform_switch(sleep_until: Option<u64>) -> bool {
-    let switch_pair: Option<(*mut u64, u64)> = {
+    let switch_pair: Option<(*mut u64, u64, *mut u8, *const u8)> = {
         let mut sched = SCHEDULER.lock();
         if !sched.initialized || sched.count <= 1 {
             None
@@ -178,15 +182,28 @@ fn perform_switch(sleep_until: Option<u64>) -> bool {
                 Some(next) if next != cur => {
                     sched.current = next;
                     sched.total_switches += 1;
-                    let new_rsp = {
+                    let fpu_on = fpu::is_enabled();
+                    let (new_rsp, new_fpu_ptr) = {
                         let nt = sched.tasks[next].as_mut().unwrap();
                         nt.state = TaskState::Running;
                         nt.switches += 1;
-                        nt.saved_rsp
+                        let ptr = if fpu_on {
+                            nt.fpu.as_ptr()
+                        } else {
+                            core::ptr::null()
+                        };
+                        (nt.saved_rsp, ptr)
                     };
-                    let old_rsp_ptr =
-                        &mut sched.tasks[cur].as_mut().unwrap().saved_rsp as *mut u64;
-                    Some((old_rsp_ptr, new_rsp))
+                    let (old_rsp_ptr, old_fpu_ptr) = {
+                        let ct = sched.tasks[cur].as_mut().unwrap();
+                        let ptr = if fpu_on {
+                            ct.fpu.as_mut_ptr()
+                        } else {
+                            core::ptr::null_mut()
+                        };
+                        (&mut ct.saved_rsp as *mut u64, ptr)
+                    };
+                    Some((old_rsp_ptr, new_rsp, old_fpu_ptr, new_fpu_ptr))
                 }
                 Some(same) => {
                     if let Some(t) = sched.tasks[same].as_mut() {
@@ -199,9 +216,9 @@ fn perform_switch(sleep_until: Option<u64>) -> bool {
         }
     };
 
-    if let Some((old_rsp_ptr, new_rsp)) = switch_pair {
+    if let Some((old_rsp_ptr, new_rsp, old_fpu_ptr, new_fpu_ptr)) = switch_pair {
         unsafe {
-            skyhawk_context_switch(old_rsp_ptr, new_rsp);
+            skyhawk_context_switch(old_rsp_ptr, new_rsp, old_fpu_ptr, new_fpu_ptr);
         }
         true
     } else {

@@ -1,3 +1,4 @@
+pub mod fpu;
 pub mod gdt;
 pub mod idt;
 pub mod memory;
@@ -92,8 +93,16 @@ extern "C" {
     pub fn skyhawk_syscall_entry();
     pub fn skyhawk_run_ring3(user_rip: u64, user_rsp: u64, kstack_top: u64, user_cr3: u64) -> u64;
     pub fn skyhawk_exit_ring3(exit_code: u64) -> !;
-    pub fn skyhawk_context_switch(old_rsp_out: *mut u64, new_rsp: u64);
+    pub fn skyhawk_context_switch(
+        old_rsp_out: *mut u64,
+        new_rsp: u64,
+        old_fpu_out: *mut u8,
+        new_fpu_in: *const u8,
+    );
     pub fn skyhawk_task_trampoline();
+    pub fn skyhawk_fpu_init_hw();
+    pub fn skyhawk_fpu_save(area: *mut u8);
+    pub fn skyhawk_fpu_restore(area: *const u8);
 }
 
 /// Initialize core x86_64 CPU tables (GDT + TSS/IST1 + 256-entry IDT) and run a
@@ -103,6 +112,7 @@ pub fn init() -> (bool, security::SecurityStatus) {
     idt::init();
     let idt_ok = idt::run_self_test();
     let sec = security::init();
+    let _ = fpu::init();
     syscall::init();
     (idt_ok, sec)
 }

@@ -1112,6 +1112,18 @@ fn execute_raven_command(
                 "Isolation: Ring-3 (CPL=3) + TSS.RSP0 + W^X + NX + SYSCALL/SYSRET active",
                 Rgb::SKY_BLUE,
             );
+            let fpu = arch::x86_64::fpu::status();
+            term.push_line(
+                &alloc::format!(
+                    "FPU / SIMD : FXSR={} | SSE={} | SSE2={} | FCW=0x{:04X} | MXCSR=0x{:04X}",
+                    if fpu.fxsr_supported { "ON" } else { "OFF" },
+                    if fpu.sse_supported { "ON" } else { "OFF" },
+                    if fpu.sse2_supported { "ON" } else { "OFF" },
+                    fpu.fcw,
+                    fpu.mxcsr
+                ),
+                if fpu.enabled { Rgb::EMERALD } else { Rgb::AMBER },
+            );
         }
         "ring3" => {
             use arch::x86_64::syscall::Ring3Mode;

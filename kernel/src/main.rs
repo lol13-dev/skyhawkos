@@ -147,7 +147,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A006 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for A007 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -432,7 +432,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A006)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A007)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -598,7 +598,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A006", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS A007", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -649,7 +649,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A006 // PCIE, AHCI & FAT32 DIAG",
+        "SKYHAWKOS A007 // ACPI, USB-XHCI & A1707 DIAG",
         2,
         Rgb::SKY_BLUE,
     );
@@ -888,7 +888,7 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A006 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS A007 commands:", Rgb::SKY_BLUE);
             term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
             term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
             term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
@@ -901,7 +901,7 @@ fn execute_raven_command(
             term.push_line("  rm <file>            - Delete file from /disk", Rgb::TEXT_MAIN);
             term.push_line("  run <app.exe>        - Launch PE32+ .exe from /disk or /initrd", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A006 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A007 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
             term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
@@ -911,6 +911,8 @@ fn execute_raven_command(
             term.push_line("  lspci                - Enumerate PCI/PCIe bus devices & storage controllers", Rgb::TEXT_MAIN);
             term.push_line("  acpi                 - Inspect ACPI RSDP/XSDT/MADT/FADT/MCFG tables", Rgb::TEXT_MAIN);
             term.push_line("  hwprobe              - Bare-metal MacBook A1707 hardware readiness report", Rgb::TEXT_MAIN);
+            term.push_line("  smc                  - Live AppleSMC, Intel RAPL & VoltageShift readout", Rgb::TEXT_MAIN);
+            term.push_line("  hwlog                - Save bare-metal hardware report to /disk/HWLOG.TXT", Rgb::TEXT_MAIN);
             term.push_line("  disk [format]        - Show AHCI SATA + FAT32 volume info (or format)", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
@@ -1283,7 +1285,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A006 (Alpha PCIe, AHCI SATA & FAT32) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS A007 (Alpha ACPI, USB xHCI & Bare-Metal Ready) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -1622,11 +1624,11 @@ fn execute_raven_command(
             }
             term.push_line(
                 &alloc::format!(
-                    "ACPI RSDP rev={} OEM='{}' ({} @ 0x{:012X}, {} tables):",
+                    "ACPI RSDP rev={} OEM='{}' (RSDP @ 0x{:012X}, {}, {} tables):",
                     ac.revision,
                     ac.oem_id,
-                    if ac.using_xsdt { "XSDT" } else { "RSDT" },
                     ac.rsdp_phys,
+                    if ac.using_xsdt { "XSDT" } else { "RSDT" },
                     ac.tables.len()
                 ),
                 Rgb::SKY_BLUE,
@@ -1764,6 +1766,192 @@ fn execute_raven_command(
                 Rgb::TEXT_MAIN,
             );
         }
+        "smc" => {
+            let smc = power::applesmc::probe_and_sample();
+            if smc.present {
+                term.push_line(
+                    &alloc::format!(
+                        "AppleSMC LIVE ({} keys): PSTR={}mW | PCPC={}mW | PCPG={}mW",
+                        smc.key_count,
+                        smc.pstr_mw,
+                        smc.pcpc_mw,
+                        smc.pcpg_mw
+                    ),
+                    Rgb::EMERALD,
+                );
+                term.push_line(
+                    &alloc::format!(
+                        "Battery: {}/{} mAh @ {}mV | Fan0: actual={} RPM target={} RPM",
+                        smc.batt_rem_mah,
+                        smc.batt_full_mah,
+                        smc.batt_voltage_mv,
+                        smc.fan0_actual_rpm,
+                        smc.fan0_target_rpm
+                    ),
+                    Rgb::SKY_BLUE,
+                );
+            } else {
+                term.push_line(
+                    "AppleSMC (0x300/0x304): ABSENT (QEMU / non-Apple laptop)",
+                    Rgb::AMBER,
+                );
+            }
+
+            let mut rapl = ffi_cpp::RaplStatus::default();
+            let rapl_rc = unsafe { ffi_cpp::skyhawk_rapl_read(&mut rapl) };
+            if rapl_rc == ffi_cpp::SHIM_OK {
+                term.push_line(
+                    &alloc::format!(
+                        "Intel RAPL: PL1={}mW (en={} cl={}) | PL2={}mW | TDP={}mW | locked={}",
+                        rapl.pl1_mw,
+                        rapl.pl1_enabled,
+                        rapl.pl1_clamped,
+                        rapl.pl2_mw,
+                        rapl.tdp_mw,
+                        rapl.locked
+                    ),
+                    Rgb::EMERALD,
+                );
+            } else {
+                term.push_line(
+                    &alloc::format!(
+                        "Intel RAPL (MSR 0x610): guarded/unavailable (rc={})",
+                        rapl_rc
+                    ),
+                    Rgb::TEXT_MUTED,
+                );
+            }
+
+            let mut core_mv: i16 = 0;
+            let mut cache_mv: i16 = 0;
+            let mut igpu_mv: i16 = 0;
+            let rc_core = unsafe {
+                ffi_cpp::skyhawk_oc_read_voltage_mv(ffi_cpp::PLANE_CPU_CORE, &mut core_mv)
+            };
+            let _ = unsafe {
+                ffi_cpp::skyhawk_oc_read_voltage_mv(ffi_cpp::PLANE_CPU_CACHE, &mut cache_mv)
+            };
+            let _ = unsafe {
+                ffi_cpp::skyhawk_oc_read_voltage_mv(ffi_cpp::PLANE_INTEL_GPU, &mut igpu_mv)
+            };
+            if rc_core == ffi_cpp::SHIM_OK {
+                term.push_line(
+                    &alloc::format!(
+                        "VoltageShift (MSR 0x150): Core={}mV | Cache={}mV | iGPU={}mV",
+                        core_mv,
+                        cache_mv,
+                        igpu_mv
+                    ),
+                    Rgb::EMERALD,
+                );
+            } else {
+                term.push_line(
+                    &alloc::format!(
+                        "VoltageShift (MSR 0x150): guarded/locked (rc={})",
+                        rc_core
+                    ),
+                    Rgb::TEXT_MUTED,
+                );
+            }
+        }
+        "hwlog" => {
+            use core::fmt::Write as _;
+            let mut report = alloc::string::String::new();
+            let vendor_end = telemetry
+                .cpu
+                .vendor
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(telemetry.cpu.vendor.len());
+            let vendor = core::str::from_utf8(&telemetry.cpu.vendor[..vendor_end]).unwrap_or("?");
+
+            let _ = writeln!(report, "skyhawkOS A007 Bare-Metal Hardware Field Report");
+            let _ = writeln!(report, "===============================================");
+            let _ = writeln!(
+                report,
+                "Platform : {} | CPU: {} Fam={} Mod={} Step={} | HWP={} | Base={}MHz Max={}MHz",
+                if telemetry.cpu.is_hypervisor != 0 {
+                    "HYPERVISOR"
+                } else {
+                    "BARE-METAL"
+                },
+                vendor,
+                telemetry.cpu.family,
+                telemetry.cpu.model,
+                telemetry.cpu.stepping,
+                telemetry.cpu.has_hwp,
+                telemetry.cpu.base_mhz,
+                telemetry.cpu.max_mhz
+            );
+            let _ = writeln!(
+                report,
+                "Power    : Profile={} | Sys={}mW | AppleSMC={} (PSTR={}mW FAN={}RPM) | RAPL_rc={} | UV={}mV (rc={})",
+                telemetry.power.prexure.profile,
+                telemetry.power.system_mw,
+                telemetry.power.smc.present,
+                telemetry.power.smc.pstr_mw,
+                telemetry.power.smc.fan0_actual_rpm,
+                telemetry.power.prexure.rapl_rc,
+                telemetry.power.prexure.core_uv_mv,
+                telemetry.power.prexure.uv_rc
+            );
+            if let Some(ac) = arch::x86_64::acpi::summary().filter(|a| a.present) {
+                let _ = writeln!(
+                    report,
+                    "ACPI     : rev={} OEM={} CPUs={} Profile={} i8042={:?} Tables={}",
+                    ac.revision,
+                    ac.oem_id,
+                    ac.madt.cpu_count,
+                    ac.fadt.profile_name(),
+                    ac.fadt.has_i8042(),
+                    ac.tables.len()
+                );
+            }
+            let devs = drivers::pci::list();
+            let _ = writeln!(report, "PCIe     : {} device(s)", devs.len());
+            for d in &devs {
+                let _ = writeln!(
+                    report,
+                    "  {:02X}:{:02X}.{} {:04X}:{:04X} {} {}",
+                    d.bus,
+                    d.device,
+                    d.function,
+                    d.vendor_id,
+                    d.device_id,
+                    drivers::pci::vendor_name(d.vendor_id),
+                    drivers::pci::class_name(d.class_code, d.subclass, d.prog_if)
+                );
+            }
+            if let Some(xs) = drivers::xhci::status() {
+                let _ = writeln!(
+                    report,
+                    "USB xHCI : v{:x}.{:02x} BAR0=0x{:012X} ctx={}B HIDs={}",
+                    xs.version >> 8,
+                    xs.version & 0xFF,
+                    xs.bar0_phys,
+                    xs.ctx_size,
+                    xs.devices.len()
+                );
+            }
+
+            serial_println!("\n{}", report);
+            match fs::fat32::write("HWLOG.TXT", report.as_bytes()) {
+                Ok(n) => term.push_line(
+                    &alloc::format!(
+                        "[PASS] Saved {} bytes to /disk/HWLOG.TXT (and dumped to serial)",
+                        n
+                    ),
+                    Rgb::EMERALD,
+                ),
+                Err(e) => term.push_line(
+                    &alloc::format!(
+                        "[OK] Hardware report dumped to COM1 serial; /disk write failed: {}",
+                        e
+                    ),
+                    Rgb::SKY_BLUE,
+                ),
+            }
+        }
         "disk" => {
             let Some(info) = drivers::ahci::info() else {
                 term.push_line("No AHCI SATA disk attached.", Rgb::AMBER);
@@ -1898,7 +2086,7 @@ pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A006 (Alpha PCIe, AHCI SATA & FAT32)");
+    serial_println!("  skyhawkOS A007 (Alpha ACPI, USB xHCI & Bare-Metal Ready)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -2059,7 +2247,7 @@ pub extern "C" fn kmain() -> ! {
     }
 
     serial_println!("[UI  ] desktop-raven floating window compositor online (3 windows).");
-    serial_println!("[OK  ] skyhawkOS A006 online — drag windows, click PreXure buttons, or type 'help'");
+    serial_println!("[OK  ] skyhawkOS A007 online — drag windows, click PreXure buttons, or type 'help'");
 
     arch::x86_64::sched::init();
     let smc_arg = if telemetry.power.smc.present { 1u64 } else { 0u64 };

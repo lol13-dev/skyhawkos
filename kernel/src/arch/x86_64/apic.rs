@@ -156,31 +156,49 @@ pub fn init() -> ApicStatus {
         write_reg(REG_LVT_TIMER, LVT_MASKED | (LAPIC_TIMER_VECTOR as u32));
         write_reg(REG_TIMER_INIT_CNT, 0);
 
+        // Briefly enable IRQs so 100 Hz PIT (IRQ0) clocks a clean 50 ms calibration window,
+        // with a bounded timeout so machines without legacy 8259 IRQ0 never hang at boot.
         let was_enabled = x86_64::instructions::interrupts::are_enabled();
         x86_64::instructions::interrupts::enable();
 
         let edge = pic::ticks();
-        while pic::ticks() == edge {
-            x86_64::instructions::hlt();
+        let mut pit_alive = false;
+        for _ in 0..20_000_000u32 {
+            if pic::ticks() != edge {
+                pit_alive = true;
+                break;
+            }
+            core::hint::spin_loop();
         }
 
-        let start_pit = pic::ticks();
-        write_reg(REG_TIMER_INIT_CNT, u32::MAX);
+        let per_10ms = if pit_alive {
+            let start_pit = pic::ticks();
+            write_reg(REG_TIMER_INIT_CNT, u32::MAX);
 
-        const CALIBRATION_PIT_TICKS: u64 = 5;
-        while pic::ticks() < start_pit + CALIBRATION_PIT_TICKS {
-            x86_64::instructions::hlt();
-        }
+            const CALIBRATION_PIT_TICKS: u64 = 5; // 50 ms at 100 Hz
+            let mut spins = 0u32;
+            while pic::ticks() < start_pit + CALIBRATION_PIT_TICKS && spins < 80_000_000 {
+                spins += 1;
+                core::hint::spin_loop();
+            }
 
-        let remaining = read_reg(REG_TIMER_CURR_CNT);
-        write_reg(REG_TIMER_INIT_CNT, 0);
+            let remaining = read_reg(REG_TIMER_CURR_CNT);
+            write_reg(REG_TIMER_INIT_CNT, 0);
+
+            let pit_delta = pic::ticks().saturating_sub(start_pit).max(1) as u32;
+            let elapsed = u32::MAX.saturating_sub(remaining);
+            (elapsed / pit_delta).max(1_000)
+        } else {
+            write_reg(REG_TIMER_INIT_CNT, 0);
+            crate::serial_println!(
+                "[APIC] Legacy PIT IRQ0 inactive -- using fallback 100Hz bus divisor (500000)"
+            );
+            500_000u32
+        };
 
         if !was_enabled {
             x86_64::instructions::interrupts::disable();
         }
-
-        let elapsed = u32::MAX.saturating_sub(remaining);
-        let per_10ms = (elapsed / CALIBRATION_PIT_TICKS as u32).max(1_000);
 
         write_reg(REG_TIMER_DIV, TIMER_DIV_16);
         write_reg(REG_LVT_TIMER, LVT_PERIODIC | (LAPIC_TIMER_VECTOR as u32));

@@ -49,7 +49,7 @@ pub fn render(canvas: &mut Canvas, state: &TopbarState<'_>) {
 
     // Left: Raven emblem + brand title
     canvas.draw_raven_icon(14, 10, 2, Rgb::SKY_BLUE);
-    canvas.draw_text(40, 11, "skyhawkOS A006", 2, Rgb::TEXT_MAIN);
+    canvas.draw_text(40, 11, "skyhawkOS A007", 2, Rgb::TEXT_MAIN);
     canvas.draw_text(222, 15, "RAVEN", 1, Rgb::SKY_BLUE);
 
     for (idx, &(id, label)) in PILLS.iter().enumerate() {

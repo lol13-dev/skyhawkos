@@ -1,5 +1,5 @@
 [package]
 name = "desktop-raven"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 edition = "2021"
-description = "skyhawkOS A006 Raven Desktop UI & Interactive Terminal"
+description = "skyhawkOS A007 Raven Desktop UI & Interactive Terminal"

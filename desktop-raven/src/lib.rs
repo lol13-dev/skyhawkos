@@ -7,12 +7,13 @@ pub mod terminal;
 pub mod theme_raven;
 pub mod topbar;
 
-use alloc::vec;
 use alloc::vec::Vec;
 use theme_raven::Rgb;
 
 const CURSOR_W: usize = 12;
 const CURSOR_H: usize = 18;
+/// Keep RAM double-buffering below the kernel heap budget on Retina/4K displays.
+const MAX_BACKBUF_PIXELS: usize = 1_536_000;
 
 const CURSOR_SPRITE: [&[u8; CURSOR_W]; CURSOR_H] = [
     b"#...........",
@@ -61,12 +62,15 @@ impl Canvas {
         let mut backbuf = Vec::new();
         if fb.bpp == 32 && fb.width > 0 && fb.height > 0 {
             let total = fb.width.saturating_mul(fb.height);
-            backbuf = vec![0u32; total];
-            unsafe {
-                for y in 0..fb.height {
-                    let src = fb.addr.add(y * fb.pitch) as *const u32;
-                    let dst = backbuf.as_mut_ptr().add(y * fb.width);
-                    core::ptr::copy_nonoverlapping(src, dst, fb.width);
+            if total <= MAX_BACKBUF_PIXELS && backbuf.try_reserve_exact(total).is_ok() {
+                backbuf.resize(total, 0u32);
+                // SAFETY: Row-by-row copy bounded by Limine GOP dimensions & pitch.
+                unsafe {
+                    for y in 0..fb.height {
+                        let src = fb.addr.add(y * fb.pitch) as *const u32;
+                        let dst = backbuf.as_mut_ptr().add(y * fb.width);
+                        core::ptr::copy_nonoverlapping(src, dst, fb.width);
+                    }
                 }
             }
         }
@@ -93,12 +97,23 @@ impl Canvas {
     /// Pre-render the Sky Blue -> Obsidian Black diagonal gradient and bottom-right
     /// Raven watermark into a cached RAM buffer for flicker-free window dragging.
     pub fn init_raven_wallpaper(&mut self) {
-        if self.fb.bpp != 32 || self.fb.width == 0 || self.fb.height == 0 {
+        if self.backbuf.is_empty()
+            || self.fb.bpp != 32
+            || self.fb.width == 0
+            || self.fb.height == 0
+        {
+            self.clear_to_wallpaper();
             return;
         }
         let w = self.fb.width;
         let h = self.fb.height;
-        let mut wp = vec![0u32; w * h];
+        let total = w.saturating_mul(h);
+        let mut wp = Vec::new();
+        if total > MAX_BACKBUF_PIXELS || wp.try_reserve_exact(total).is_err() {
+            self.clear_to_wallpaper();
+            return;
+        }
+        wp.resize(total, 0u32);
 
         for y in 0..h {
             let ty = ((h - 1 - y) * 255) / h.max(1);
@@ -154,6 +169,20 @@ impl Canvas {
         if !self.wallpaper.is_empty() && self.wallpaper.len() == self.backbuf.len() {
             self.backbuf.copy_from_slice(&self.wallpaper);
             self.mark_dirty(0, 0, self.fb.width, self.fb.height);
+            return;
+        }
+        // Direct-VRAM fallback for high-res Retina / 4K screens exceeding RAM backbuffer budget.
+        let w = self.fb.width;
+        let h = self.fb.height;
+        for y in (0..h).step_by(8) {
+            let t = ((h.saturating_sub(1 + y)) * 255) / h.max(1);
+            let s = (t * t) / 255;
+            let col = Rgb::new(
+                (9 + ((30 - 9) * s) / 255) as u8,
+                (13 + ((98 - 13) * s) / 255) as u8,
+                (22 + ((148 - 22) * s) / 255) as u8,
+            );
+            self.fill_rect(0, y, w, 8.min(h - y), col);
         }
     }
 
@@ -304,6 +333,10 @@ impl Canvas {
 
     pub fn present(&mut self) {
         if self.backbuf.is_empty() {
+            if let Some((nx, ny)) = self.cursor {
+                self.draw_cursor_vram(nx, ny);
+                self.prev_cursor = self.cursor;
+            }
             return;
         }
         let cursor_moved = self.cursor != self.prev_cursor;

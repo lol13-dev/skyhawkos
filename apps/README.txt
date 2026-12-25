@@ -1,4 +1,4 @@
-skyhawkOS A006 Initrd VFS
+skyhawkOS A007 Initrd VFS
 =========================
 Bundled Ring-3 Win32 PE32+ (.exe) utilities compiled with mingw-w64:
   - hello.exe   : Minimal Win32 console binary (GetStdHandle + WriteFile + ExitProcess)

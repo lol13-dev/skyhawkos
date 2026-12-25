@@ -1,9 +1,9 @@
 # ============================================================================
-# skyhawkOS A004 — Master Build & QEMU Orchestration
+# skyhawkOS A005 — Master Build & QEMU Orchestration
 # Architect : Spencer (Co-developed with Gemini 4 Helium & Gemini 4 Neon)
 # ============================================================================
 
-VERSION        := A004
+VERSION        := A005
 KERNEL_NAME    := skyhawk-kernel
 KERNEL_DIR     := kernel
 BUILD_DIR      := build

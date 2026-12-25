@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+pub mod compositor;
 pub mod terminal;
 pub mod theme_raven;
 pub mod topbar;
@@ -49,6 +50,7 @@ pub struct FramebufferInfo {
 pub struct Canvas {
     fb: FramebufferInfo,
     backbuf: Vec<u32>,
+    wallpaper: Vec<u32>,
     dirty: Option<(usize, usize, usize, usize)>,
     cursor: Option<(usize, usize)>,
     prev_cursor: Option<(usize, usize)>,
@@ -71,6 +73,7 @@ impl Canvas {
         Self {
             fb,
             backbuf,
+            wallpaper: Vec::new(),
             dirty: None,
             cursor: None,
             prev_cursor: None,
@@ -85,6 +88,73 @@ impl Canvas {
     #[inline]
     pub const fn height(&self) -> usize {
         self.fb.height
+    }
+
+    /// Pre-render the Sky Blue -> Obsidian Black diagonal gradient and bottom-right
+    /// Raven watermark into a cached RAM buffer for flicker-free window dragging.
+    pub fn init_raven_wallpaper(&mut self) {
+        if self.fb.bpp != 32 || self.fb.width == 0 || self.fb.height == 0 {
+            return;
+        }
+        let w = self.fb.width;
+        let h = self.fb.height;
+        let mut wp = vec![0u32; w * h];
+
+        for y in 0..h {
+            let ty = ((h - 1 - y) * 255) / h.max(1);
+            let row_base = y * w;
+            for x in 0..w {
+                let tx = (x * 255) / w.max(1);
+                let t = (tx * 145 + ty * 110) / 255;
+                let s = (t * t) / 255;
+                let r = (9 + ((56 - 9) * s) / 255) as u8;
+                let g = (13 + ((189 - 13) * s) / 255) as u8;
+                let b = (22 + ((248 - 22) * s) / 255) as u8;
+                wp[row_base + x] = self.pack(Rgb::new(r, g, b));
+            }
+        }
+
+        const ICON: [u16; 7] = [
+            0b000111000,
+            0b001111110,
+            0b011110111,
+            0b111111100,
+            0b011111000,
+            0b001110000,
+            0b011001100,
+        ];
+        let scale = 22usize;
+        let icon_w = 9 * scale;
+        let icon_h = 7 * scale;
+        if w > icon_w + 36 && h > icon_h + 28 {
+            let ox = w - icon_w - 36;
+            let oy = h - icon_h - 28;
+            let wm = self.pack(Rgb::new(15, 45, 74));
+            for (r, &bits) in ICON.iter().enumerate() {
+                for c in 0..9usize {
+                    if (bits & (1 << (8 - c))) != 0 {
+                        let rx0 = ox + c * scale;
+                        let ry0 = oy + r * scale;
+                        for py in ry0..(ry0 + scale).min(h) {
+                            let start = py * w + rx0;
+                            let end = py * w + (rx0 + scale).min(w);
+                            wp[start..end].fill(wm);
+                        }
+                    }
+                }
+            }
+        }
+
+        self.wallpaper = wp;
+        self.clear_to_wallpaper();
+    }
+
+    /// Copy the cached Raven wallpaper into the RAM backbuffer and mark full screen dirty.
+    pub fn clear_to_wallpaper(&mut self) {
+        if !self.wallpaper.is_empty() && self.wallpaper.len() == self.backbuf.len() {
+            self.backbuf.copy_from_slice(&self.wallpaper);
+            self.mark_dirty(0, 0, self.fb.width, self.fb.height);
+        }
     }
 
     #[inline]

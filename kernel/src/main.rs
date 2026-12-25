@@ -141,7 +141,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A004 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for A005 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -426,7 +426,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A004)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A005)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -592,7 +592,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A004", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS A005", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -643,7 +643,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A004 // PREEMPTIVE & WIN32 DIAG",
+        "SKYHAWKOS A005 // RAVEN COMPOSITOR DIAG",
         2,
         Rgb::SKY_BLUE,
     );
@@ -882,7 +882,7 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A004 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS A005 commands:", Rgb::SKY_BLUE);
             term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
             term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
             term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
@@ -892,7 +892,7 @@ fn execute_raven_command(
             term.push_line("  cat <file>           - Display a text file from /initrd", Rgb::TEXT_MAIN);
             term.push_line("  run <app.exe>        - Launch a real Windows PE32+ .exe in Ring 3", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A004 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A005 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
             term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
@@ -1175,7 +1175,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A004 (Alpha Preemptive APIC & Win32 ABI) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS A005 (Alpha Raven Compositor & PS/2 Mouse) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -1432,12 +1432,76 @@ fn execute_raven_command(
     topbar_dirty
 }
 
+fn build_diag_info(
+    t: &BootTelemetry,
+    screen_w: usize,
+    screen_h: usize,
+    bpp: u16,
+) -> desktop_raven::compositor::DiagnosticsInfo<'_> {
+    let vendor_end = t
+        .cpu
+        .vendor
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(t.cpu.vendor.len());
+    let cpu_vendor = core::str::from_utf8(&t.cpu.vendor[..vendor_end]).unwrap_or("Unknown");
+    desktop_raven::compositor::DiagnosticsInfo {
+        screen_w,
+        screen_h,
+        bpp,
+        usable_ram_mb: t.usable_ram_mb,
+        hhdm_offset: t.hhdm_offset,
+        cpu_vendor,
+        cpu_family: t.cpu.family,
+        cpu_model: t.cpu.model,
+        cpu_stepping: t.cpu.stepping,
+        is_hypervisor: t.cpu.is_hypervisor != 0,
+        prexure_active: t.power.prexure.active,
+        prexure_profile: t.power.prexure.profile,
+        prexure_pl1_mw: t.power.prexure.active_pl1_mw,
+        prexure_pl2_mw: t.power.prexure.active_pl2_mw,
+        prexure_rapl_rc: t.power.prexure.rapl_rc,
+        prexure_uv_mv: t.power.prexure.core_uv_mv,
+        prexure_uv_rc: t.power.prexure.uv_rc,
+        idt_ok: t.idt_verified,
+        heap_size_kb: t.mem.heap_size_kb,
+        heap_ok: t.mem.heap_verified,
+        free_frames: t.mem.free_frames,
+        smc_present: t.power.smc.present,
+        smc_pstr_mw: t.power.smc.pstr_mw,
+        smc_fan_rpm: t.power.smc.fan0_actual_rpm,
+        win32_ready: t.win32.ready,
+        win32_relocs: t.win32.relocs_applied,
+        win32_imports: t.win32.imports_resolved,
+    }
+}
+
+fn build_prexure_panel_info(
+    t: &BootTelemetry,
+) -> desktop_raven::compositor::PrexurePanelInfo<'_> {
+    desktop_raven::compositor::PrexurePanelInfo {
+        profile: t.power.prexure.profile,
+        active: t.power.prexure.active,
+        system_mw: t.power.system_mw,
+        battery_tenths_hours: t.power.battery_tenths_hours,
+        pl1_mw: t.power.prexure.active_pl1_mw,
+        pl2_mw: t.power.prexure.active_pl2_mw,
+        core_uv_mv: t.power.prexure.core_uv_mv,
+        hwp_active: t.power.prexure.hwp_active,
+        hwp_epp: t.power.prexure.hwp_epp,
+        smc_present: t.power.smc.present,
+        daemon_ticks: PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed),
+        apic_ticks: arch::x86_64::apic::ticks(),
+        preemptions: arch::x86_64::sched::preemptions(),
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A004 (Alpha Preemptive APIC & Win32 ABI)");
+    serial_println!("  skyhawkOS A005 (Alpha Raven Compositor & PS/2 Mouse)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -1556,38 +1620,35 @@ pub extern "C" fn kmain() -> ! {
             })
         });
 
+    let (scr_w, scr_h, fb_bpp) = FRAMEBUFFER_REQUEST
+        .get_response()
+        .and_then(|resp| resp.framebuffers().next())
+        .map(|fb| (fb.width() as usize, fb.height() as usize, fb.bpp()))
+        .unwrap_or((1280, 800, 32));
+
     let mut term = raven_canvas
         .as_ref()
         .map(|c| desktop_raven::terminal::RavenTerminal::new(c.width(), c.height()));
-
-    let (scr_w, scr_h) = raven_canvas
-        .as_ref()
-        .map(|c| (c.width(), c.height()))
-        .unwrap_or((1280, 800));
+    let mut compositor = term
+        .as_mut()
+        .map(|t| desktop_raven::compositor::Compositor::new(scr_w, scr_h, t));
     let mouse_present = drivers::mouse::init(scr_w, scr_h);
 
     if let Some(canvas) = raven_canvas.as_mut() {
-        desktop_raven::topbar::render(
-            canvas,
-            &desktop_raven::topbar::TopbarState {
-                profile: telemetry.power.prexure.profile,
-                system_mw: telemetry.power.system_mw,
-                battery_tenths_hours: telemetry.power.battery_tenths_hours,
-                uptime_secs: 0,
-            },
-        );
-        if let Some(t) = term.as_ref() {
-            t.render_full(canvas);
-        }
+        canvas.init_raven_wallpaper();
         if mouse_present {
             let m = drivers::mouse::snapshot();
             canvas.set_cursor(m.x, m.y);
         }
-        canvas.present();
+        if let (Some(comp), Some(t)) = (compositor.as_ref(), term.as_ref()) {
+            let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
+            let prex = build_prexure_panel_info(&telemetry);
+            comp.compose(canvas, &diag, &prex, t, 0);
+        }
     }
 
-    serial_println!("[UI  ] desktop-raven interactive terminal online.");
-    serial_println!("[OK  ] skyhawkOS A004 online — click QEMU window and type 'help'");
+    serial_println!("[UI  ] desktop-raven floating window compositor online (3 windows).");
+    serial_println!("[OK  ] skyhawkOS A005 online — drag windows, click PreXure buttons, or type 'help'");
 
     arch::x86_64::sched::init();
     let smc_arg = if telemetry.power.smc.present { 1u64 } else { 0u64 };
@@ -1622,13 +1683,18 @@ pub extern "C" fn kmain() -> ! {
     let mut last_sec: u64 = 0;
 
     loop {
+        let mut full_compose = false;
         let mut body_dirty = false;
         let mut prompt_dirty = false;
         let mut topbar_dirty = false;
 
-        let mouse_event = drivers::mouse::poll_update();
-
         while let Some(ev) = drivers::keyboard::poll_event() {
+            if let Some(comp) = compositor.as_mut() {
+                if !comp.is_terminal_on_top() {
+                    comp.focus_terminal();
+                    full_compose = true;
+                }
+            }
             if let Some(t) = term.as_mut() {
                 match ev {
                     drivers::keyboard::KeyEvent::Char(ch) => {
@@ -1651,16 +1717,54 @@ pub extern "C" fn kmain() -> ! {
                         let cmd = t.commit_line();
                         if !cmd.is_empty() {
                             serial_println!("[SH  ] > {}", cmd);
+                            if let (Some(canvas), Some(comp)) =
+                                (raven_canvas.as_mut(), compositor.as_ref())
+                            {
+                                if full_compose {
+                                    let now_s = arch::x86_64::pic::uptime_secs();
+                                    let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
+                                    let prex = build_prexure_panel_info(&telemetry);
+                                    comp.compose(canvas, &diag, &prex, t, now_s);
+                                    full_compose = false;
+                                }
+                            }
                             if execute_raven_command(
                                 &cmd,
                                 t,
                                 raven_canvas.as_mut(),
                                 &mut telemetry,
                             ) {
-                                topbar_dirty = true;
+                                full_compose = true;
                             }
                         }
                         body_dirty = true;
+                    }
+                }
+            }
+        }
+
+        if let Some(m) = drivers::mouse::poll_update() {
+            if let Some(canvas) = raven_canvas.as_mut() {
+                canvas.set_cursor(m.x, m.y);
+            }
+            if let (Some(comp), Some(t)) = (compositor.as_mut(), term.as_mut()) {
+                match comp.handle_mouse(m.x, m.y, m.left, t) {
+                    desktop_raven::compositor::CompositorAction::None => {}
+                    desktop_raven::compositor::CompositorAction::Redraw => {
+                        full_compose = true;
+                    }
+                    desktop_raven::compositor::CompositorAction::SetPrexureProfile(idx) => {
+                        let prof = match idx {
+                            0 => power::prexure::PrexureProfile::Eco85W,
+                            1 => power::prexure::PrexureProfile::Balanced,
+                            _ => power::prexure::PrexureProfile::Performance,
+                        };
+                        telemetry.power = power::apply_profile(&telemetry.cpu, prof);
+                        serial_println!(
+                            "[UI  ] PreXure Monitor switched profile -> {}",
+                            telemetry.power.prexure.profile
+                        );
+                        full_compose = true;
                     }
                 }
             }
@@ -1671,6 +1775,11 @@ pub extern "C" fn kmain() -> ! {
         if now_sec != last_sec {
             last_sec = now_sec;
             topbar_dirty = true;
+            if let Some(comp) = compositor.as_ref() {
+                if comp.is_visible(desktop_raven::compositor::WindowId::Prexure) {
+                    full_compose = true;
+                }
+            }
         }
 
         let blink_on = ((ticks / 50) & 1) == 0;
@@ -1681,28 +1790,35 @@ pub extern "C" fn kmain() -> ! {
         }
 
         if let Some(canvas) = raven_canvas.as_mut() {
-            if let Some(m) = mouse_event {
-                canvas.set_cursor(m.x, m.y);
-            }
-            if topbar_dirty {
-                desktop_raven::topbar::render(
-                    canvas,
-                    &desktop_raven::topbar::TopbarState {
-                        profile: telemetry.power.prexure.profile,
-                        system_mw: telemetry.power.system_mw,
-                        battery_tenths_hours: telemetry.power.battery_tenths_hours,
-                        uptime_secs: now_sec,
-                    },
-                );
-            }
-            if let Some(t) = term.as_ref() {
-                if body_dirty {
-                    t.render_body(canvas);
-                } else if prompt_dirty {
-                    t.render_prompt_line(canvas);
+            if full_compose {
+                if let (Some(comp), Some(t)) = (compositor.as_ref(), term.as_ref()) {
+                    let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
+                    let prex = build_prexure_panel_info(&telemetry);
+                    comp.compose(canvas, &diag, &prex, t, now_sec);
                 }
+            } else {
+                if topbar_dirty {
+                    if let Some(comp) = compositor.as_ref() {
+                        let tb = comp.topbar_state(
+                            telemetry.power.prexure.profile,
+                            telemetry.power.system_mw,
+                            telemetry.power.battery_tenths_hours,
+                            now_sec,
+                        );
+                        desktop_raven::topbar::render(canvas, &tb);
+                    }
+                }
+                if let (Some(comp), Some(t)) = (compositor.as_ref(), term.as_ref()) {
+                    if comp.is_terminal_on_top() {
+                        if body_dirty {
+                            t.render_body(canvas);
+                        } else if prompt_dirty {
+                            t.render_prompt_line(canvas);
+                        }
+                    }
+                }
+                canvas.present();
             }
-            canvas.present();
         }
 
         arch::x86_64::sched::yield_now();

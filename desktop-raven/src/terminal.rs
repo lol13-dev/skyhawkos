@@ -61,14 +61,23 @@ impl RavenTerminal {
         };
 
         term.push_line(
-            "skyhawk-sh A004 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
+            "skyhawk-sh A005 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
             Rgb::SKY_BLUE,
         );
         term.push_line(
-            "Type 'help' for commands: ls | cat | run | ps | preempt | sec | ring3 | clear",
+            "Type 'help' for commands: ls | cat | run | ps | preempt | mouse | sec | clear",
             Rgb::TEXT_MUTED,
         );
         term
+    }
+
+    pub fn rect(&self) -> (usize, usize, usize, usize) {
+        (self.x, self.y, self.w, self.h)
+    }
+
+    pub fn set_pos(&mut self, x: usize, y: usize) {
+        self.x = x;
+        self.y = y;
     }
 
     pub fn push_line(&mut self, text: &str, color: Rgb) {
@@ -189,27 +198,30 @@ impl RavenTerminal {
         }
     }
 
-    /// Full render of the Raven Terminal frame, titlebar, scrollback, and prompt.
-    pub fn render_full(&self, canvas: &mut Canvas) {
-        // Window body & subtle Sky Blue glow border
-        canvas.fill_rect(self.x, self.y, self.w, self.h, Rgb::PANEL_BG);
-        canvas.draw_rect_outline(self.x, self.y, self.w, self.h, Rgb::BORDER);
-        canvas.fill_rect(self.x + 1, self.y + 1, self.w - 2, TITLEBAR_H - 1, Rgb::TITLEBAR_BG);
-        canvas.fill_rect(self.x + 1, self.y + TITLEBAR_H, self.w - 2, 1, Rgb::BORDER);
+    /// Full render of the Raven Terminal frame, focus-aware border, minimize button,
+    /// scrollback, and active prompt.
+    pub fn render_window(&self, canvas: &mut Canvas, focused: bool) {
+        let border = if focused { Rgb::BORDER_GLOW } else { Rgb::BORDER };
+        let title_col = if focused { Rgb::SKY_BLUE } else { Rgb::TEXT_MUTED };
 
-        // Titlebar icon + title + macOS/Linux-inspired Raven status dots
+        canvas.fill_rect(self.x, self.y, self.w, self.h, Rgb::PANEL_BG);
+        canvas.draw_rect_outline(self.x, self.y, self.w, self.h, border);
+        canvas.fill_rect(self.x + 1, self.y + 1, self.w - 2, TITLEBAR_H - 1, Rgb::TITLEBAR_BG);
+        canvas.fill_rect(self.x + 1, self.y + TITLEBAR_H, self.w - 2, 1, border);
+
         canvas.draw_text(
             self.x + PAD_X,
             self.y + 9,
-            "> RAVEN TERMINAL // skyhawk-sh A004",
+            "> RAVEN TERMINAL // skyhawk-sh A005",
             1,
-            Rgb::SKY_BLUE,
+            title_col,
         );
-        let dot_y = self.y + 10;
-        let rx = self.x + self.w - 18;
-        canvas.fill_rect(rx, dot_y, 6, 6, Rgb::EMERALD);
-        canvas.fill_rect(rx - 12, dot_y, 6, 6, Rgb::SKY_DEEP);
-        canvas.fill_rect(rx - 24, dot_y, 6, 6, Rgb::BORDER);
+
+        let bx = self.x + self.w - 24;
+        let by = self.y + 6;
+        canvas.fill_rect(bx, by, 16, 14, Rgb::PANEL_BG);
+        canvas.draw_rect_outline(bx, by, 16, 14, border);
+        canvas.fill_rect(bx + 4, by + 9, 8, 2, title_col);
 
         self.render_body(canvas);
     }

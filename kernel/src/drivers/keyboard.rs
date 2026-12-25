@@ -89,6 +89,10 @@ fn pop_scancode() -> Option<u8> {
 pub struct KeyboardState {
     lshift: bool,
     rshift: bool,
+    lctrl: bool,
+    rctrl: bool,
+    lalt: bool,
+    ralt: bool,
     caps_lock: bool,
     extended: bool,
 }
@@ -98,6 +102,10 @@ impl KeyboardState {
         Self {
             lshift: false,
             rshift: false,
+            lctrl: false,
+            rctrl: false,
+            lalt: false,
+            ralt: false,
             caps_lock: false,
             extended: false,
         }
@@ -106,6 +114,11 @@ impl KeyboardState {
     #[inline]
     fn shift_active(&self) -> bool {
         self.lshift || self.rshift
+    }
+
+    #[inline]
+    fn ctrl_or_alt_active(&self) -> bool {
+        self.lctrl || self.rctrl || self.lalt || self.ralt
     }
 
     /// Drain raw scancodes until a decoded `KeyEvent` is available or the buffer is empty.
@@ -118,7 +131,12 @@ impl KeyboardState {
 
             if self.extended {
                 self.extended = false;
-                // Ignore extended arrow/nav sequences for now (handled cleanly without garbage)
+                let released = (sc & 0x80) != 0;
+                match sc & 0x7F {
+                    0x1D => self.rctrl = !released,
+                    0x38 => self.ralt = !released,
+                    _ => {}
+                }
                 continue;
             }
 
@@ -127,6 +145,8 @@ impl KeyboardState {
                 match sc & 0x7F {
                     0x2A => self.lshift = false,
                     0x36 => self.rshift = false,
+                    0x1D => self.lctrl = false,
+                    0x38 => self.lalt = false,
                     _ => {}
                 }
                 continue;
@@ -142,10 +162,26 @@ impl KeyboardState {
                     self.rshift = true;
                     continue;
                 }
+                0x1D => {
+                    self.lctrl = true;
+                    continue;
+                }
+                0x38 => {
+                    self.lalt = true;
+                    continue;
+                }
                 0x3A => {
                     self.caps_lock = !self.caps_lock;
                     continue;
                 }
+                _ => {}
+            }
+
+            if self.ctrl_or_alt_active() {
+                continue;
+            }
+
+            match sc {
                 0x01 => return Some(KeyEvent::Escape),
                 0x0E => return Some(KeyEvent::Backspace),
                 0x0F => return Some(KeyEvent::Tab),

@@ -17,7 +17,7 @@ use core::panic::PanicInfo;
 use limine::memory_map::EntryType;
 use limine::request::{
     FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, RequestsEndMarker,
-    RequestsStartMarker,
+    RequestsStartMarker, RsdpRequest,
 };
 use limine::BaseRevision;
 
@@ -48,6 +48,10 @@ static MEMORY_MAP_REQUEST: MemoryMapRequest = MemoryMapRequest::new();
 #[used]
 #[link_section = ".requests"]
 static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 
 #[used]
 #[link_section = ".requests_end_marker"]
@@ -904,6 +908,8 @@ fn execute_raven_command(
             term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
             term.push_line("  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks", Rgb::TEXT_MAIN);
             term.push_line("  lspci                - Enumerate PCI/PCIe bus devices & storage controllers", Rgb::TEXT_MAIN);
+            term.push_line("  acpi                 - Inspect ACPI RSDP/XSDT/MADT/FADT/MCFG tables", Rgb::TEXT_MAIN);
+            term.push_line("  hwprobe              - Bare-metal MacBook A1707 hardware readiness report", Rgb::TEXT_MAIN);
             term.push_line("  disk [format]        - Show AHCI SATA + FAT32 volume info (or format)", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
@@ -1565,6 +1571,157 @@ fn execute_raven_command(
                 );
             }
         }
+        "acpi" => {
+            let Some(ac) = arch::x86_64::acpi::summary() else {
+                term.push_line("ACPI not initialized (no RSDP from bootloader).", Rgb::AMBER);
+                return false;
+            };
+            if !ac.present {
+                term.push_line("ACPI RSDP invalid or absent.", Rgb::AMBER);
+                return false;
+            }
+            term.push_line(
+                &alloc::format!(
+                    "ACPI RSDP rev={} OEM='{}' ({} @ 0x{:012X}, {} tables):",
+                    ac.revision,
+                    ac.oem_id,
+                    if ac.using_xsdt { "XSDT" } else { "RSDT" },
+                    ac.rsdp_phys,
+                    ac.tables.len()
+                ),
+                Rgb::SKY_BLUE,
+            );
+            for t in &ac.tables {
+                term.push_line(
+                    &alloc::format!(
+                        "  [{}] rev={} len={:>5}B OEM={:<6} phys=0x{:012X} csum={}",
+                        t.sig_str(),
+                        t.revision,
+                        t.length,
+                        t.oem_id,
+                        t.phys_addr,
+                        if t.checksum_ok { "OK" } else { "BAD" }
+                    ),
+                    if t.checksum_ok { Rgb::TEXT_MAIN } else { Rgb::ROSE },
+                );
+            }
+            if ac.madt.present {
+                term.push_line(
+                    &alloc::format!(
+                        "MADT: {} CPU(s) | LAPIC=0x{:08X} | IOAPIC={} (0x{:08X}) | ISOs={} | 8259={}",
+                        ac.madt.cpu_count,
+                        ac.madt.lapic_phys,
+                        ac.madt.ioapic_count,
+                        ac.madt.ioapic_phys,
+                        ac.madt.iso_count,
+                        if ac.madt.has_legacy_pic { "YES" } else { "NO" }
+                    ),
+                    Rgb::EMERALD,
+                );
+            }
+            if ac.fadt.present {
+                let i8042 = match ac.fadt.has_i8042() {
+                    Some(true) => "PRESENT",
+                    Some(false) => "ABSENT (USB/SPI needed)",
+                    None => "ACPIv1",
+                };
+                term.push_line(
+                    &alloc::format!(
+                        "FADT: {} | SCI=IRQ{} | PM_TMR=0x{:04X} | PM1a=0x{:04X} | i8042={}",
+                        ac.fadt.profile_name(),
+                        ac.fadt.sci_irq,
+                        ac.fadt.pm_tmr_blk,
+                        ac.fadt.pm1a_cnt_blk,
+                        i8042
+                    ),
+                    Rgb::EMERALD,
+                );
+            }
+            for m in &ac.mcfg {
+                term.push_line(
+                    &alloc::format!(
+                        "MCFG: PCIe ECAM=0x{:012X} seg={} buses {:02X}..{:02X}",
+                        m.base_phys, m.segment, m.start_bus, m.end_bus
+                    ),
+                    Rgb::SKY_BLUE,
+                );
+            }
+        }
+        "hwprobe" => {
+            let vendor_end = telemetry
+                .cpu
+                .vendor
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(telemetry.cpu.vendor.len());
+            let vendor = core::str::from_utf8(&telemetry.cpu.vendor[..vendor_end]).unwrap_or("?");
+            let devs = drivers::pci::list();
+            let has_xhci = devs.iter().any(|d| d.class_code == 0x0C && d.subclass == 0x03 && d.prog_if == 0x30);
+            let has_nvme = drivers::pci::find_nvme().is_some();
+            let has_ahci = drivers::pci::find_ahci().is_some();
+            let has_apple_pci = devs.iter().any(|d| d.vendor_id == 0x106B);
+            let acpi_opt = arch::x86_64::acpi::summary();
+
+            term.push_line("=== SKYHAWKOS BARE-METAL / A1707 HARDWARE PROBE ===", Rgb::SKY_BLUE);
+            term.push_line(
+                &alloc::format!(
+                    "Platform : {} | CPU: {} Fam {} Mod {} Step {} | HWP={}",
+                    if telemetry.cpu.is_hypervisor != 0 { "HYPERVISOR (VM)" } else { "BARE METAL SILICON" },
+                    vendor,
+                    telemetry.cpu.family,
+                    telemetry.cpu.model,
+                    telemetry.cpu.stepping,
+                    if telemetry.cpu.has_hwp != 0 { "YES" } else { "NO" }
+                ),
+                if telemetry.cpu.is_hypervisor == 0 { Rgb::EMERALD } else { Rgb::TEXT_MAIN },
+            );
+            term.push_line(
+                &alloc::format!(
+                    "Power    : AppleSMC={} | PreXure RAPL={} (rc={}) | MSR 0x150 UV={}mV (rc={})",
+                    if telemetry.power.smc.present { "LIVE" } else { "ABSENT" },
+                    if telemetry.power.prexure.active { "ACTIVE" } else { "STANDBY" },
+                    telemetry.power.prexure.rapl_rc,
+                    telemetry.power.prexure.core_uv_mv,
+                    telemetry.power.prexure.uv_rc
+                ),
+                if telemetry.power.prexure.active { Rgb::EMERALD } else { Rgb::AMBER },
+            );
+            if let Some(ac) = acpi_opt.as_ref().filter(|a| a.present) {
+                term.push_line(
+                    &alloc::format!(
+                        "ACPI     : OEM='{}' | CPUs={} | Profile={} | ECAM={} | i8042={:?}",
+                        ac.oem_id,
+                        ac.madt.cpu_count,
+                        ac.fadt.profile_name(),
+                        if ac.mcfg.is_empty() { "NONE" } else { "OK" },
+                        ac.fadt.has_i8042()
+                    ),
+                    Rgb::EMERALD,
+                );
+            } else {
+                term.push_line("ACPI     : UNAVAILABLE", Rgb::AMBER);
+            }
+            term.push_line(
+                &alloc::format!(
+                    "PCIe Bus : {} devs | AHCI={} | NVMe={} | USB-xHCI={} | Apple-PCI={}",
+                    devs.len(),
+                    if has_ahci { "YES" } else { "NO" },
+                    if has_nvme { "YES" } else { "NO" },
+                    if has_xhci { "YES" } else { "NO" },
+                    if has_apple_pci { "YES" } else { "NO" }
+                ),
+                Rgb::SKY_BLUE,
+            );
+            let m = drivers::mouse::snapshot();
+            term.push_line(
+                &alloc::format!(
+                    "Input/FS : PS/2 Mouse={} | /disk FAT32={}",
+                    if m.present { "ONLINE" } else { "OFFLINE" },
+                    if fs::fat32::info().is_some() { "MOUNTED" } else { "NONE" }
+                ),
+                Rgb::TEXT_MAIN,
+            );
+        }
         "disk" => {
             let Some(info) = drivers::ahci::info() else {
                 term.push_line("No AHCI SATA disk attached.", Rgb::AMBER);
@@ -1719,6 +1876,13 @@ pub extern "C" fn kmain() -> ! {
         (Some(hhdm), Some(mmap)) => arch::x86_64::memory::init(hhdm.offset(), mmap),
         _ => arch::x86_64::memory::MemoryReport::default(),
     };
+
+    let hhdm_off = HHDM_REQUEST.get_response().map(|r| r.offset()).unwrap_or(0);
+    if let Some(rsdp_resp) = RSDP_REQUEST.get_response() {
+        let _ = arch::x86_64::acpi::init(rsdp_resp.address() as usize as u64, hhdm_off);
+    } else {
+        serial_println!("[ACPI] Limine RSDP request returned no response.");
+    }
 
     if let Some(mod_resp) = MODULE_REQUEST.get_response() {
         let _ = fs::init(mod_resp.modules());

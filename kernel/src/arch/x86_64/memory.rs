@@ -18,7 +18,7 @@ const PHYS_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
 /// Higher-half kernel heap region (PML4 index 288: well above HHDM, below -2 GiB kernel).
 pub const HEAP_START: u64 = 0xFFFF_9000_0000_0000;
-pub const HEAP_SIZE: usize = 4 * 1024 * 1024; // 4 MiB initial heap
+pub const HEAP_SIZE: usize = 16 * 1024 * 1024; // 16 MiB heap (supports 1280x800 double-buffer)
 
 const MSR_EFER: u32 = 0xC000_0080;
 const EFER_NXE_BIT: u64 = 1 << 11;

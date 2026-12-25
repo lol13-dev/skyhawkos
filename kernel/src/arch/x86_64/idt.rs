@@ -145,6 +145,7 @@ pub extern "C" fn skyhawk_exception_dispatch(frame: &InterruptFrame) {
         match irq {
             0 => super::pic::on_timer_tick(),
             1 => crate::drivers::keyboard::on_irq(),
+            12 => crate::drivers::mouse::on_irq(),
             _ => {}
         }
         super::pic::send_eoi(irq);

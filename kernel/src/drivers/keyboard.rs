@@ -61,7 +61,11 @@ pub fn init() -> bool {
 /// Called directly from IRQ1 (vector 33). Strictly lock-free and allocation-free.
 #[inline]
 pub fn on_irq() {
-    // SAFETY: IRQ1 guarantees a byte is ready in PS/2 data port 0x60.
+    // SAFETY: Verify output buffer is ready and belongs to the keyboard (not AUX/mouse).
+    let status = unsafe { Port::<u8>::new(PS2_STATUS_PORT).read() };
+    if (status & 0x01) == 0 || (status & 0x20) != 0 {
+        return;
+    }
     let scancode = unsafe { Port::<u8>::new(PS2_DATA_PORT).read() };
 
     let head = RING_HEAD.load(Ordering::Relaxed);

@@ -6,7 +6,33 @@ pub mod terminal;
 pub mod theme_raven;
 pub mod topbar;
 
+use alloc::vec;
+use alloc::vec::Vec;
 use theme_raven::Rgb;
+
+const CURSOR_W: usize = 12;
+const CURSOR_H: usize = 18;
+
+const CURSOR_SPRITE: [&[u8; CURSOR_W]; CURSOR_H] = [
+    b"#...........",
+    b"##..........",
+    b"#W#.........",
+    b"#WW#........",
+    b"#WBW#.......",
+    b"#WBBW#......",
+    b"#WBBBW#.....",
+    b"#WBBBBW#....",
+    b"#WBBBBBW#...",
+    b"#WBBBBBBW#..",
+    b"#WBBBBBBBW#.",
+    b"#WBBBB#####.",
+    b"#WBB#W#.....",
+    b"#WB#.#W#....",
+    b"#W#..#W#....",
+    b"##....#W#...",
+    b"#.....#W#...",
+    b".......##...",
+];
 
 #[derive(Clone, Copy)]
 pub struct FramebufferInfo {
@@ -22,11 +48,33 @@ pub struct FramebufferInfo {
 
 pub struct Canvas {
     fb: FramebufferInfo,
+    backbuf: Vec<u32>,
+    dirty: Option<(usize, usize, usize, usize)>,
+    cursor: Option<(usize, usize)>,
+    prev_cursor: Option<(usize, usize)>,
 }
 
 impl Canvas {
-    pub const fn new(fb: FramebufferInfo) -> Self {
-        Self { fb }
+    pub fn new(fb: FramebufferInfo) -> Self {
+        let mut backbuf = Vec::new();
+        if fb.bpp == 32 && fb.width > 0 && fb.height > 0 {
+            let total = fb.width.saturating_mul(fb.height);
+            backbuf = vec![0u32; total];
+            unsafe {
+                for y in 0..fb.height {
+                    let src = fb.addr.add(y * fb.pitch) as *const u32;
+                    let dst = backbuf.as_mut_ptr().add(y * fb.width);
+                    core::ptr::copy_nonoverlapping(src, dst, fb.width);
+                }
+            }
+        }
+        Self {
+            fb,
+            backbuf,
+            dirty: None,
+            cursor: None,
+            prev_cursor: None,
+        }
     }
 
     #[inline]
@@ -47,6 +95,27 @@ impl Canvas {
     }
 
     #[inline]
+    fn mark_dirty(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        self.dirty = match self.dirty {
+            Some((dx0, dy0, dx1, dy1)) => {
+                Some((dx0.min(x0), dy0.min(y0), dx1.max(x1), dy1.max(y1)))
+            }
+            None => Some((x0, y0, x1, y1)),
+        };
+    }
+
+    #[inline]
+    pub fn set_cursor(&mut self, x: usize, y: usize) {
+        if self.fb.width == 0 || self.fb.height == 0 {
+            return;
+        }
+        self.cursor = Some((x.min(self.fb.width - 1), y.min(self.fb.height - 1)));
+    }
+
+    #[inline]
     pub fn put_pixel(&mut self, x: usize, y: usize, color: Rgb) {
         if x >= self.fb.width || y >= self.fb.height || self.fb.bpp < 24 {
             return;
@@ -54,6 +123,12 @@ impl Canvas {
         let bpp_bytes = (self.fb.bpp as usize) / 8;
         let offset = y * self.fb.pitch + x * bpp_bytes;
         let packed = self.pack(color);
+
+        if !self.backbuf.is_empty() {
+            self.backbuf[y * self.fb.width + x] = packed;
+            self.mark_dirty(x, y, x + 1, y + 1);
+            return;
+        }
 
         // SAFETY: Coordinates are bounds-checked against Limine GOP framebuffer dimensions.
         unsafe {
@@ -75,6 +150,17 @@ impl Canvas {
             return;
         }
 
+        if !self.backbuf.is_empty() {
+            let packed = self.pack(color);
+            for py in y..y_end {
+                let row_start = py * self.fb.width + x;
+                let row_end = py * self.fb.width + x_end;
+                self.backbuf[row_start..row_end].fill(packed);
+            }
+            self.mark_dirty(x, y, x_end, y_end);
+            return;
+        }
+
         if self.fb.bpp == 32 {
             let packed = self.pack(color);
             for py in y..y_end {
@@ -92,6 +178,81 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    fn blit_rect_to_vram(&self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        if self.backbuf.is_empty() {
+            return;
+        }
+        let cx0 = x0.min(self.fb.width);
+        let cy0 = y0.min(self.fb.height);
+        let cx1 = x1.min(self.fb.width);
+        let cy1 = y1.min(self.fb.height);
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return;
+        }
+        let copy_w = cx1 - cx0;
+        unsafe {
+            for py in cy0..cy1 {
+                let src = self.backbuf.as_ptr().add(py * self.fb.width + cx0);
+                let dst = (self.fb.addr.add(py * self.fb.pitch) as *mut u32).add(cx0);
+                core::ptr::copy_nonoverlapping(src, dst, copy_w);
+            }
+        }
+    }
+
+    fn draw_cursor_vram(&self, cx: usize, cy: usize) {
+        if self.fb.bpp != 32 {
+            return;
+        }
+        let outline = self.pack(Rgb::OBSIDIAN);
+        let core_col = self.pack(Rgb::TEXT_MAIN);
+        let accent = self.pack(Rgb::SKY_BLUE);
+        for (ry, row) in CURSOR_SPRITE.iter().enumerate() {
+            let py = cy + ry;
+            if py >= self.fb.height {
+                break;
+            }
+            let row_ptr = unsafe { self.fb.addr.add(py * self.fb.pitch) as *mut u32 };
+            for (rx, &ch) in row.iter().enumerate() {
+                let px = cx + rx;
+                if px >= self.fb.width {
+                    break;
+                }
+                let packed = match ch {
+                    b'#' => outline,
+                    b'W' => core_col,
+                    b'B' => accent,
+                    _ => continue,
+                };
+                unsafe {
+                    *row_ptr.add(px) = packed;
+                }
+            }
+        }
+    }
+
+    pub fn present(&mut self) {
+        if self.backbuf.is_empty() {
+            return;
+        }
+        let cursor_moved = self.cursor != self.prev_cursor;
+        let dirty_rect = self.dirty.take();
+        if dirty_rect.is_none() && !cursor_moved {
+            return;
+        }
+        if cursor_moved {
+            if let Some((ox, oy)) = self.prev_cursor {
+                self.blit_rect_to_vram(ox, oy, ox + CURSOR_W, oy + CURSOR_H);
+            }
+        }
+        if let Some((x0, y0, x1, y1)) = dirty_rect {
+            self.blit_rect_to_vram(x0, y0, x1, y1);
+        }
+        if let Some((nx, ny)) = self.cursor {
+            self.draw_cursor_vram(nx, ny);
+        }
+        self.prev_cursor = self.cursor;
     }
 
     pub fn draw_rect_outline(&mut self, x: usize, y: usize, w: usize, h: usize, color: Rgb) {

@@ -79,6 +79,28 @@ pub fn init() {
     );
 }
 
+/// Unmask a specific hardware IRQ line (0..15) on the Master or Slave 8259 PIC.
+pub fn unmask_irq(irq: u8) {
+    if irq >= 16 {
+        return;
+    }
+    // SAFETY: Standard ring-0 IMR read-modify-write on 8259 PIC data ports.
+    unsafe {
+        if irq < 8 {
+            let mut port = Port::<u8>::new(PIC1_DATA);
+            let mask = port.read();
+            port.write(mask & !(1u8 << irq));
+        } else {
+            let mut port = Port::<u8>::new(PIC2_DATA);
+            let mask = port.read();
+            port.write(mask & !(1u8 << (irq - 8)));
+            let mut p1 = Port::<u8>::new(PIC1_DATA);
+            let m1 = p1.read();
+            p1.write(m1 & !(1u8 << 2));
+        }
+    }
+}
+
 pub fn is_spurious_irq(irq: u8) -> bool {
     unsafe {
         if irq == 7 {

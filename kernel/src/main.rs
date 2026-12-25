@@ -897,6 +897,7 @@ fn execute_raven_command(
             term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
             term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
+            term.push_line("  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
         "ls" => {
@@ -969,6 +970,7 @@ fn execute_raven_command(
                     let c = &mut *(ctx as *mut LiveTermCtx);
                     (*c.term).stream_print(text, desktop_raven::theme_raven::Rgb::SKY_BLUE);
                     (*c.term).render_body(&mut *c.canvas);
+                    (*c.canvas).present();
                 }
             }
             fn live_term_backspace(ctx: *mut ()) {
@@ -976,12 +978,14 @@ fn execute_raven_command(
                     let c = &mut *(ctx as *mut LiveTermCtx);
                     (*c.term).stream_backspace();
                     (*c.term).render_body(&mut *c.canvas);
+                    (*c.canvas).present();
                 }
             }
 
             let mut live_ctx = canvas.map(|c| {
                 term.set_app_active(true);
                 term.render_body(c);
+                c.present();
                 LiveTermCtx {
                     term: term as *mut _,
                     canvas: c as *mut _,
@@ -1392,6 +1396,28 @@ fn execute_raven_command(
                 if pre_delta > 0 { Rgb::EMERALD } else { Rgb::AMBER },
             );
         }
+        "mouse" => {
+            let m = drivers::mouse::snapshot();
+            term.push_line(
+                &alloc::format!(
+                    "PS/2 Mouse (IRQ12): {} | Pos=({}, {}) | Buttons=[L:{} M:{} R:{}]",
+                    if m.present { "ONLINE" } else { "OFFLINE" },
+                    m.x,
+                    m.y,
+                    if m.left { 1 } else { 0 },
+                    if m.middle { 1 } else { 0 },
+                    if m.right { 1 } else { 0 }
+                ),
+                if m.present { Rgb::EMERALD } else { Rgb::AMBER },
+            );
+            term.push_line(
+                &alloc::format!(
+                    "Telemetry: {} IRQ12 packets | {} left-clicks | Double-buffered GOP active",
+                    m.packets, m.clicks
+                ),
+                Rgb::SKY_BLUE,
+            );
+        }
         "clear" | "cls" => {
             term.clear();
         }
@@ -1534,6 +1560,12 @@ pub extern "C" fn kmain() -> ! {
         .as_ref()
         .map(|c| desktop_raven::terminal::RavenTerminal::new(c.width(), c.height()));
 
+    let (scr_w, scr_h) = raven_canvas
+        .as_ref()
+        .map(|c| (c.width(), c.height()))
+        .unwrap_or((1280, 800));
+    let mouse_present = drivers::mouse::init(scr_w, scr_h);
+
     if let Some(canvas) = raven_canvas.as_mut() {
         desktop_raven::topbar::render(
             canvas,
@@ -1547,6 +1579,11 @@ pub extern "C" fn kmain() -> ! {
         if let Some(t) = term.as_ref() {
             t.render_full(canvas);
         }
+        if mouse_present {
+            let m = drivers::mouse::snapshot();
+            canvas.set_cursor(m.x, m.y);
+        }
+        canvas.present();
     }
 
     serial_println!("[UI  ] desktop-raven interactive terminal online.");
@@ -1588,6 +1625,8 @@ pub extern "C" fn kmain() -> ! {
         let mut body_dirty = false;
         let mut prompt_dirty = false;
         let mut topbar_dirty = false;
+
+        let mouse_event = drivers::mouse::poll_update();
 
         while let Some(ev) = drivers::keyboard::poll_event() {
             if let Some(t) = term.as_mut() {
@@ -1642,6 +1681,9 @@ pub extern "C" fn kmain() -> ! {
         }
 
         if let Some(canvas) = raven_canvas.as_mut() {
+            if let Some(m) = mouse_event {
+                canvas.set_cursor(m.x, m.y);
+            }
             if topbar_dirty {
                 desktop_raven::topbar::render(
                     canvas,
@@ -1660,6 +1702,7 @@ pub extern "C" fn kmain() -> ! {
                     t.render_prompt_line(canvas);
                 }
             }
+            canvas.present();
         }
 
         arch::x86_64::sched::yield_now();

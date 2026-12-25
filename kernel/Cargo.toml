@@ -1,9 +1,9 @@
 [package]
 name = "skyhawk-kernel"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition = "2021"
 authors = ["Spencer <spencer@skyhawkos.dev>"]
-description = "skyhawkOS A005 — Ultra-lightweight x86_64 kernel with PreXure silicon power governance"
+description = "skyhawkOS A006 — Ultra-lightweight x86_64 kernel with PreXure silicon power governance"
 license = "MIT"
 
 [[bin]]

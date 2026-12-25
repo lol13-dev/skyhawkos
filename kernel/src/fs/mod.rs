@@ -4,6 +4,8 @@ use core::slice;
 use limine::file::File;
 use spin::Mutex;
 
+pub mod fat32;
+
 #[derive(Clone)]
 pub struct InitrdEntry {
     pub name: String,
@@ -132,4 +134,25 @@ pub fn read(name: &str) -> Option<&'static [u8]> {
         .iter()
         .find(|f| f.name.eq_ignore_ascii_case(clean))
         .map(|f| f.data)
+}
+
+/// Read a file from `/disk` (FAT32) or `/initrd` (USTAR).
+pub fn read_any(path: &str) -> Option<(&'static str, Vec<u8>)> {
+    let trimmed = path.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("/disk/")
+        .or_else(|| trimmed.strip_prefix("disk/"))
+    {
+        return fat32::read(rest).map(|b| ("/disk", b));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("/initrd/")
+        .or_else(|| trimmed.strip_prefix("initrd/"))
+    {
+        return read(rest).map(|b| ("/initrd", b.to_vec()));
+    }
+    if let Some(bytes) = fat32::read(trimmed) {
+        return Some(("/disk", bytes));
+    }
+    read(trimmed).map(|b| ("/initrd", b.to_vec()))
 }

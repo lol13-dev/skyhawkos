@@ -143,7 +143,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A005 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for A006 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -428,7 +428,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A005)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A006)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -594,7 +594,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A005", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS A006", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -645,7 +645,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A005 // RAVEN COMPOSITOR DIAG",
+        "SKYHAWKOS A006 // PCIE, AHCI & FAT32 DIAG",
         2,
         Rgb::SKY_BLUE,
     );
@@ -884,38 +884,74 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A005 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS A006 commands:", Rgb::SKY_BLUE);
             term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
             term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
             term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
             term.push_line("  prexure [eco|bal|perf] - Inspect or switch PreXure profile", Rgb::TEXT_MAIN);
             term.push_line("  exe                  - Run live PE32+ (.exe) Win64 ABI test", Rgb::TEXT_MAIN);
-            term.push_line("  ls                   - List files mounted in /initrd", Rgb::TEXT_MAIN);
-            term.push_line("  cat <file>           - Display a text file from /initrd", Rgb::TEXT_MAIN);
-            term.push_line("  run <app.exe>        - Launch a real Windows PE32+ .exe in Ring 3", Rgb::TEXT_MAIN);
+            term.push_line("  ls [/disk|/initrd]   - List files in /initrd or persistent /disk", Rgb::TEXT_MAIN);
+            term.push_line("  cat <file>           - Display a text file from /disk or /initrd", Rgb::TEXT_MAIN);
+            term.push_line("  write <file> <text>  - Write persistent text file to /disk", Rgb::TEXT_MAIN);
+            term.push_line("  cp <src> <dst>       - Copy file into persistent /disk", Rgb::TEXT_MAIN);
+            term.push_line("  rm <file>            - Delete file from /disk", Rgb::TEXT_MAIN);
+            term.push_line("  run <app.exe>        - Launch PE32+ .exe from /disk or /initrd", Rgb::TEXT_MAIN);
             term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A005 build credits", Rgb::TEXT_MAIN);
+            term.push_line("  ver                  - Show skyhawkOS A006 build credits", Rgb::TEXT_MAIN);
             term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
             term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
             term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
             term.push_line("  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks", Rgb::TEXT_MAIN);
             term.push_line("  lspci                - Enumerate PCI/PCIe bus devices & storage controllers", Rgb::TEXT_MAIN);
-            term.push_line("  disk [test]          - Show AHCI SATA drive or run DMA persistence test", Rgb::TEXT_MAIN);
+            term.push_line("  disk [format]        - Show AHCI SATA + FAT32 volume info (or format)", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
         "ls" => {
-            let entries = fs::list();
-            if entries.is_empty() {
-                term.push_line("/initrd is empty (no initrd.tar module loaded).", Rgb::AMBER);
-            } else {
-                term.push_line("Files in /initrd:", Rgb::SKY_BLUE);
-                for (name, len) in entries {
-                    let kind = if name.ends_with(".exe") { "PE32+" } else { "FILE " };
+            let scope = parts.next();
+            let show_initrd = matches!(scope, None | Some("/initrd") | Some("initrd"));
+            let show_disk = matches!(scope, None | Some("/disk") | Some("disk"));
+            if !show_initrd && !show_disk {
+                term.push_line("Usage: ls [/initrd | /disk]", Rgb::AMBER);
+                return false;
+            }
+            if show_initrd {
+                let entries = fs::list();
+                term.push_line("Files in /initrd (read-only USTAR):", Rgb::SKY_BLUE);
+                if entries.is_empty() {
+                    term.push_line("  (empty)", Rgb::TEXT_MUTED);
+                } else {
+                    for (name, len) in entries {
+                        let kind = if name.ends_with(".exe") { "PE32+" } else { "FILE " };
+                        term.push_line(
+                            &alloc::format!("  [{}]  {:18}  {:>6} bytes", kind, name, len),
+                            Rgb::TEXT_MAIN,
+                        );
+                    }
+                }
+            }
+            if show_disk {
+                if let Some(fi) = fs::fat32::info() {
+                    let free_kb = fi.free_clusters as u64 * fi.cluster_bytes as u64 / 1024;
+                    let total_kb = fi.total_clusters as u64 * fi.cluster_bytes as u64 / 1024;
                     term.push_line(
-                        &alloc::format!("  [{}]  {:18}  {:>6} bytes", kind, name, len),
-                        Rgb::TEXT_MAIN,
+                        &alloc::format!("Files in /disk (FAT32 '{}' -- {}/{} KiB free):", fi.label, free_kb, total_kb),
+                        Rgb::EMERALD,
                     );
+                    let entries = fs::fat32::list();
+                    if entries.is_empty() {
+                        term.push_line("  (empty)", Rgb::TEXT_MUTED);
+                    } else {
+                        for (name, len) in entries {
+                            let kind = if name.eq_ignore_ascii_case("WELCOME.TXT") { "FILE " } else if name.to_ascii_lowercase().ends_with(".exe") { "PE32+" } else { "FILE " };
+                            term.push_line(
+                                &alloc::format!("  [{}]  {:18}  {:>6} bytes", kind, name, len),
+                                Rgb::TEXT_MAIN,
+                            );
+                        }
+                    }
+                } else {
+                    term.push_line("/disk is not mounted (no AHCI FAT32 volume).", Rgb::AMBER);
                 }
             }
         }
@@ -924,9 +960,9 @@ fn execute_raven_command(
                 term.push_line("Usage: cat <filename>  (e.g. cat README.txt)", Rgb::AMBER);
                 return false;
             };
-            match fs::read(target) {
-                Some(bytes) => {
-                    if let Ok(text) = core::str::from_utf8(bytes) {
+            match fs::read_any(target) {
+                Some((_, bytes)) => {
+                    if let Ok(text) = core::str::from_utf8(&bytes) {
                         for line in text.lines() {
                             term.push_line(line, Rgb::TEXT_MAIN);
                         }
@@ -940,6 +976,66 @@ fn execute_raven_command(
                 None => term.push_line(&alloc::format!("File not found: {}", target), Rgb::ROSE),
             }
         }
+        "write" => {
+            let Some(filename) = parts.next() else {
+                term.push_line("Usage: write <file> <text...>", Rgb::AMBER);
+                return false;
+            };
+            let rest: alloc::vec::Vec<&str> = parts.collect();
+            if rest.is_empty() {
+                term.push_line("Usage: write <file> <text...>", Rgb::AMBER);
+                return false;
+            }
+            let mut body = rest.join(" ");
+            body.push('\n');
+            match fs::fat32::write(filename, body.as_bytes()) {
+                Ok(n) => {
+                    serial_println!("[FAT32] Wrote /disk/{} ({} bytes)", filename, n);
+                    term.push_line(
+                        &alloc::format!("[OK] Saved {} bytes to /disk/{} (FAT32 persistent)", n, filename),
+                        Rgb::EMERALD,
+                    );
+                }
+                Err(e) => term.push_line(&alloc::format!("[FAIL] {}", e), Rgb::ROSE),
+            }
+        }
+        "cp" => {
+            let (Some(src), Some(dst)) = (parts.next(), parts.next()) else {
+                term.push_line("Usage: cp <src> <dst>", Rgb::AMBER);
+                return false;
+            };
+            let Some((src_mount, bytes)) = fs::read_any(src) else {
+                term.push_line(&alloc::format!("Source file not found: {}", src), Rgb::ROSE);
+                return false;
+            };
+            match fs::fat32::write(dst, &bytes) {
+                Ok(n) => {
+                    let clean_dst = dst.trim_start_matches('/').strip_prefix("disk/").unwrap_or(dst.trim_start_matches('/'));
+                    serial_println!("[FAT32] Copied {}:{} -> /disk/{} ({} bytes)", src_mount, src, clean_dst, n);
+                    term.push_line(
+                        &alloc::format!("[OK] Copied {} ({}) -> /disk/{} ({} bytes)", src, src_mount, clean_dst, n),
+                        Rgb::EMERALD,
+                    );
+                }
+                Err(e) => term.push_line(&alloc::format!("[FAIL] {}", e), Rgb::ROSE),
+            }
+        }
+        "rm" => {
+            let Some(target) = parts.next() else {
+                term.push_line("Usage: rm <file>", Rgb::AMBER);
+                return false;
+            };
+            match fs::fat32::delete(target) {
+                Ok(()) => {
+                    serial_println!("[FAT32] Deleted /disk/{}", target);
+                    term.push_line(
+                        &alloc::format!("[OK] Deleted /disk/{} and freed FAT32 clusters", target),
+                        Rgb::EMERALD,
+                    );
+                }
+                Err(e) => term.push_line(&alloc::format!("[FAIL] {}", e), Rgb::ROSE),
+            }
+        }
         "run" => {
             let Some(target) = parts.next() else {
                 term.push_line(
@@ -948,9 +1044,9 @@ fn execute_raven_command(
                 );
                 return false;
             };
-            let Some(bytes) = fs::read(target) else {
+            let Some((mount, bytes)) = fs::read_any(target) else {
                 term.push_line(
-                    &alloc::format!("Executable not found in /initrd: {}", target),
+                    &alloc::format!("Executable not found in /disk or /initrd: {}", target),
                     Rgb::ROSE,
                 );
                 return false;
@@ -958,8 +1054,9 @@ fn execute_raven_command(
 
             term.push_line(
                 &alloc::format!(
-                    "Loading '{}' ({} bytes) into isolated Ring-3 CR3...",
+                    "Loading '{}' from {} ({} bytes) into isolated Ring-3 CR3...",
                     target,
+                    mount,
                     bytes.len()
                 ),
                 Rgb::TEXT_MUTED,
@@ -1006,7 +1103,7 @@ fn execute_raven_command(
                 false
             };
 
-            let run_result = win32_abi::run_pe32_plus(target, bytes);
+            let run_result = win32_abi::run_pe32_plus(target, &bytes);
 
             if streamed {
                 win32_abi::syscalls::clear_live_console();
@@ -1179,7 +1276,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A005 (Alpha Raven Compositor & PS/2 Mouse) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS A006 (Alpha PCIe, AHCI SATA & FAT32) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -1473,86 +1570,17 @@ fn execute_raven_command(
                 term.push_line("No AHCI SATA disk attached.", Rgb::AMBER);
                 return false;
             };
-
-            if matches!(parts.next(), Some("test")) {
-                const SCRATCH_LBA: u64 = 100;
-                const MAGIC: &[u8; 8] = b"SKYHAWK!";
-                let mut prev = [0u8; drivers::ahci::SECTOR_SIZE];
-                if drivers::ahci::read_sectors(SCRATCH_LBA, 1, &mut prev).is_ok() {
-                    if &prev[0..8] == MAGIC {
-                        let prev_seq =
-                            u64::from_le_bytes(prev[8..16].try_into().unwrap_or([0; 8]));
-                        let prev_ticks =
-                            u64::from_le_bytes(prev[16..24].try_into().unwrap_or([0; 8]));
-                        term.push_line(
-                            &alloc::format!(
-                                "[PERSIST] Found prior stamp on LBA {}: seq=#{} (saved at {}ms)",
-                                SCRATCH_LBA,
-                                prev_seq,
-                                prev_ticks * 10
-                            ),
-                            Rgb::SKY_BLUE,
-                        );
-                    } else {
-                        term.push_line(
-                            &alloc::format!(
-                                "[DISK] LBA {} currently blank — writing first persistent stamp...",
-                                SCRATCH_LBA
-                            ),
-                            Rgb::TEXT_MUTED,
-                        );
-                    }
-                }
-
-                let next_seq = if &prev[0..8] == MAGIC {
-                    u64::from_le_bytes(prev[8..16].try_into().unwrap_or([0; 8])).saturating_add(1)
-                } else {
-                    1
-                };
-                let now_ticks = arch::x86_64::pic::ticks();
-
-                let mut tx = [0u8; drivers::ahci::SECTOR_SIZE];
-                tx[0..8].copy_from_slice(MAGIC);
-                tx[8..16].copy_from_slice(&next_seq.to_le_bytes());
-                tx[16..24].copy_from_slice(&now_ticks.to_le_bytes());
-                let tag = b"skyhawkOS A006 AHCI DMA Persistent Sector OK";
-                tx[24..24 + tag.len()].copy_from_slice(tag);
-
-                match drivers::ahci::write_sectors(SCRATCH_LBA, 1, &tx) {
-                    Ok(()) => {
-                        let mut rx = [0u8; drivers::ahci::SECTOR_SIZE];
-                        match drivers::ahci::read_sectors(SCRATCH_LBA, 1, &mut rx) {
-                            Ok(()) if rx == tx => {
-                                term.push_line(
-                                    &alloc::format!(
-                                        "[PASS] AHCI DMA write + read-back verified on LBA {} (seq=#{}, 512/512B match)",
-                                        SCRATCH_LBA,
-                                        next_seq
-                                    ),
-                                    Rgb::EMERALD,
-                                );
-                                term.push_line(
-                                    "Restart QEMU & run 'disk test' again to verify cross-reboot persistence!",
-                                    Rgb::TEXT_MUTED,
-                                );
-                            }
-                            Ok(()) => {
-                                term.push_line("[FAIL] Read-back mismatch on LBA 100!", Rgb::ROSE);
-                            }
-                            Err(e) => {
-                                term.push_line(
-                                    &alloc::format!("[FAIL] AHCI DMA read error: {}", e),
-                                    Rgb::ROSE,
-                                );
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        term.push_line(
-                            &alloc::format!("[FAIL] AHCI DMA write error: {}", e),
-                            Rgb::ROSE,
-                        );
-                    }
+            if matches!(parts.next(), Some("format")) {
+                term.push_line("Formatting SATA disk as FAT32 ('SKYHAWKOS')...", Rgb::AMBER);
+                match fs::fat32::format() {
+                    Ok(fi) => term.push_line(
+                        &alloc::format!(
+                            "[PASS] Formatted /disk '{}' ({}B clusters, {}/{} free clusters)",
+                            fi.label, fi.cluster_bytes, fi.free_clusters, fi.total_clusters
+                        ),
+                        Rgb::EMERALD,
+                    ),
+                    Err(e) => term.push_line(&alloc::format!("[FAIL] Format failed: {}", e), Rgb::ROSE),
                 }
             } else {
                 term.push_line(
@@ -1573,10 +1601,19 @@ fn execute_raven_command(
                     ),
                     Rgb::SKY_BLUE,
                 );
-                term.push_line(
-                    "Tip: run 'disk test' to verify 512B DMA read/write persistence",
-                    Rgb::TEXT_MUTED,
-                );
+                if let Some(fi) = fs::fat32::info() {
+                    let free_kb = fi.free_clusters as u64 * fi.cluster_bytes as u64 / 1024;
+                    let total_kb = fi.total_clusters as u64 * fi.cluster_bytes as u64 / 1024;
+                    term.push_line(
+                        &alloc::format!(
+                            "FAT32 /disk: '{}' (LBA={}, {}B clusters, {}/{} KiB free)",
+                            fi.label, fi.part_lba, fi.cluster_bytes, free_kb, total_kb
+                        ),
+                        Rgb::EMERALD,
+                    );
+                } else {
+                    term.push_line("FAT32 /disk: unmounted -- run 'disk format'", Rgb::AMBER);
+                }
             }
         }
         "clear" | "cls" => {
@@ -1662,7 +1699,7 @@ pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A005 (Alpha Raven Compositor & PS/2 Mouse)");
+    serial_println!("  skyhawkOS A006 (Alpha PCIe, AHCI SATA & FAT32)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -1693,6 +1730,7 @@ pub extern "C" fn kmain() -> ! {
     let _apic_status = arch::x86_64::apic::init();
     let _pci_count = drivers::pci::init();
     let _ahci_drive = drivers::ahci::init();
+    let _fat32_vol = fs::fat32::init();
     let win32_report = if mem_report.heap_verified {
         win32_abi::init()
     } else {
@@ -1811,7 +1849,7 @@ pub extern "C" fn kmain() -> ! {
     }
 
     serial_println!("[UI  ] desktop-raven floating window compositor online (3 windows).");
-    serial_println!("[OK  ] skyhawkOS A005 online — drag windows, click PreXure buttons, or type 'help'");
+    serial_println!("[OK  ] skyhawkOS A006 online — drag windows, click PreXure buttons, or type 'help'");
 
     arch::x86_64::sched::init();
     let smc_arg = if telemetry.power.smc.present { 1u64 } else { 0u64 };

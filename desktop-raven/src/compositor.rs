@@ -329,7 +329,7 @@ fn draw_diagnostics_window(
     d: &DiagnosticsInfo<'_>,
     focused: bool,
 ) {
-    draw_window_chrome(canvas, win, "SKYHAWKOS A005 // RAVEN COMPOSITOR DIAG", focused);
+    draw_window_chrome(canvas, win, "SKYHAWKOS A006 // PCIE, AHCI & FAT32 DIAG", focused);
     let lx = win.x + 18;
     let mut y = win.y + TITLEBAR_H + 16;
 

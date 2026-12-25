@@ -907,6 +907,7 @@ fn execute_raven_command(
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
             term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
             term.push_line("  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks", Rgb::TEXT_MAIN);
+            term.push_line("  usb                  - Show USB xHCI controller & HID keyboard/mouse devices", Rgb::TEXT_MAIN);
             term.push_line("  lspci                - Enumerate PCI/PCIe bus devices & storage controllers", Rgb::TEXT_MAIN);
             term.push_line("  acpi                 - Inspect ACPI RSDP/XSDT/MADT/FADT/MCFG tables", Rgb::TEXT_MAIN);
             term.push_line("  hwprobe              - Bare-metal MacBook A1707 hardware readiness report", Rgb::TEXT_MAIN);
@@ -1519,11 +1520,50 @@ fn execute_raven_command(
             );
             term.push_line(
                 &alloc::format!(
-                    "Telemetry: {} IRQ12 packets | {} left-clicks | Double-buffered GOP active",
-                    m.packets, m.clicks
+                    "Telemetry: {} PS/2 IRQ12 + {} USB xHCI packets | {} left-clicks",
+                    m.packets, m.usb_packets, m.clicks
                 ),
                 Rgb::SKY_BLUE,
             );
+        }
+        "usb" => {
+            let Some(xs) = drivers::xhci::status() else {
+                term.push_line("No USB xHCI controller online.", Rgb::AMBER);
+                return false;
+            };
+            term.push_line(
+                &alloc::format!(
+                    "USB xHCI v{:x}.{:02x} (BAR0=0x{:012X}, ctx={}B, {} slots, {} ports):",
+                    xs.version >> 8,
+                    xs.version & 0xFF,
+                    xs.bar0_phys,
+                    xs.ctx_size,
+                    xs.max_slots,
+                    xs.max_ports
+                ),
+                Rgb::EMERALD,
+            );
+            if xs.devices.is_empty() {
+                term.push_line("  No USB HID boot keyboard/mouse attached.", Rgb::TEXT_MUTED);
+            } else {
+                for d in &xs.devices {
+                    term.push_line(
+                        &alloc::format!(
+                            "  Port {:>2} Slot {:>2} | {:<12} | {:04X}:{:04X} | spd={} DCI={} MPS={}B | reports={}",
+                            d.port,
+                            d.slot_id,
+                            d.kind.as_str(),
+                            d.vendor_id,
+                            d.product_id,
+                            d.speed,
+                            d.ep_dci,
+                            d.max_packet,
+                            d.reports
+                        ),
+                        Rgb::SKY_BLUE,
+                    );
+                }
+            }
         }
         "lspci" => {
             let devs = drivers::pci::list();
@@ -1713,10 +1753,12 @@ fn execute_raven_command(
                 Rgb::SKY_BLUE,
             );
             let m = drivers::mouse::snapshot();
+            let usb_hids = drivers::xhci::status().map(|s| s.devices.len()).unwrap_or(0);
             term.push_line(
                 &alloc::format!(
-                    "Input/FS : PS/2 Mouse={} | /disk FAT32={}",
+                    "Input/FS : PS/2 Mouse={} | USB HID={} | /disk FAT32={}",
                     if m.present { "ONLINE" } else { "OFFLINE" },
+                    usb_hids,
                     if fs::fat32::info().is_some() { "MOUNTED" } else { "NONE" }
                 ),
                 Rgb::TEXT_MAIN,
@@ -1893,6 +1935,7 @@ pub extern "C" fn kmain() -> ! {
     arch::x86_64::pic::init();
     let _apic_status = arch::x86_64::apic::init();
     let _pci_count = drivers::pci::init();
+    let _xhci_status = drivers::xhci::init();
     let _ahci_drive = drivers::ahci::init();
     let _fat32_vol = fs::fat32::init();
     let win32_report = if mem_report.heap_verified {
@@ -1998,10 +2041,13 @@ pub extern "C" fn kmain() -> ! {
         .as_mut()
         .map(|t| desktop_raven::compositor::Compositor::new(scr_w, scr_h, t));
     let mouse_present = drivers::mouse::init(scr_w, scr_h);
+    let usb_has_mouse = drivers::xhci::status()
+        .map(|s| s.devices.iter().any(|d| d.kind == drivers::xhci::HidKind::Mouse))
+        .unwrap_or(false);
 
     if let Some(canvas) = raven_canvas.as_mut() {
         canvas.init_raven_wallpaper();
-        if mouse_present {
+        if mouse_present || usb_has_mouse {
             let m = drivers::mouse::snapshot();
             canvas.set_cursor(m.x, m.y);
         }
@@ -2108,6 +2154,7 @@ pub extern "C" fn kmain() -> ! {
             }
         }
 
+        drivers::xhci::poll();
         if let Some(m) = drivers::mouse::poll_update() {
             if let Some(canvas) = raven_canvas.as_mut() {
                 canvas.set_cursor(m.x, m.y);

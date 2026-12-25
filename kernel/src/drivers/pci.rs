@@ -32,6 +32,12 @@ impl PciDevice {
         self.class_code == 0x01 && self.subclass == 0x08 && self.prog_if == 0x02
     }
 
+    /// Returns `true` if this device is a USB 3.x xHCI host controller (0C:03:30).
+    #[inline]
+    pub const fn is_xhci(&self) -> bool {
+        self.class_code == 0x0C && self.subclass == 0x03 && self.prog_if == 0x30
+    }
+
     #[inline]
     pub const fn abar_phys(&self) -> u64 {
         (self.bar5 & 0xFFFF_F000) as u64
@@ -87,6 +93,25 @@ pub fn enable_bus_mastering(dev: &PciDevice) {
     let cmd_status = read_u32(dev.bus, dev.device, dev.function, 0x04);
     let updated = (cmd_status & 0x0000_FFFF) | (1 << 1) | (1 << 2);
     write_u32(dev.bus, dev.device, dev.function, 0x04, updated);
+}
+
+/// Read a 32-bit or 64-bit PCI Memory BAR (`bar_idx` in `0..=5`) and return its physical base.
+pub fn read_bar_mmio_64(dev: &PciDevice, bar_idx: u8) -> u64 {
+    if bar_idx > 5 {
+        return 0;
+    }
+    let off = 0x10 + bar_idx * 4;
+    let lo = read_u32(dev.bus, dev.device, dev.function, off);
+    if (lo & 1) != 0 {
+        return 0; // I/O space BAR, not MMIO
+    }
+    let base_lo = (lo & 0xFFFF_FFF0) as u64;
+    if (lo & 0x06) == 0x04 && bar_idx < 5 {
+        let hi = read_u32(dev.bus, dev.device, dev.function, off + 4) as u64;
+        (hi << 32) | base_lo
+    } else {
+        base_lo
+    }
 }
 
 pub const fn vendor_name(vendor_id: u16) -> &'static str {
@@ -255,6 +280,18 @@ pub fn init() -> usize {
             nvme.irq_line
         );
     }
+    if let Some(xhci) = find_xhci() {
+        crate::serial_println!(
+            "[PCI ] USB xHCI controller detected: {:02X}:{:02X}.{} ({:04X}:{:04X}) BAR0=0x{:012X} IRQ={}",
+            xhci.bus,
+            xhci.device,
+            xhci.function,
+            xhci.vendor_id,
+            xhci.device_id,
+            read_bar_mmio_64(&xhci, 0),
+            xhci.irq_line
+        );
+    }
 
     count
 }
@@ -269,4 +306,9 @@ pub fn find_ahci() -> Option<PciDevice> {
 
 pub fn find_nvme() -> Option<PciDevice> {
     PCI_DEVICES.lock().iter().copied().find(|d| d.is_nvme())
+}
+
+/// Find the first USB 3.x xHCI Host Controller (class 0C:03:30).
+pub fn find_xhci() -> Option<PciDevice> {
+    PCI_DEVICES.lock().iter().copied().find(|d| d.is_xhci())
 }

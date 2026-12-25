@@ -1,3 +1,4 @@
+use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
 use x86_64::instructions::port::Port;
@@ -13,9 +14,22 @@ static SCANCODE_RING: [AtomicU8; RING_SIZE] = [const { AtomicU8::new(0) }; RING_
 static RING_HEAD: AtomicUsize = AtomicUsize::new(0);
 static RING_TAIL: AtomicUsize = AtomicUsize::new(0);
 static KBD_STATE: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
+static USB_KEY_QUEUE: Mutex<VecDeque<KeyEvent>> = Mutex::new(VecDeque::new());
 
-/// Drain raw PS/2 scancodes using shared modifier state.
+/// Inject a decoded `KeyEvent` from the USB xHCI HID keyboard driver.
+pub fn push_usb_event(ev: KeyEvent) {
+    let mut q = USB_KEY_QUEUE.lock();
+    if q.len() < 128 {
+        q.push_back(ev);
+    }
+}
+
+/// Drain PS/2 scancodes and poll USB xHCI HID keyboard reports into a unified `KeyEvent` stream.
 pub fn poll_event() -> Option<KeyEvent> {
+    crate::drivers::xhci::poll();
+    if let Some(ev) = USB_KEY_QUEUE.lock().pop_front() {
+        return Some(ev);
+    }
     KBD_STATE.lock().poll_event()
 }
 

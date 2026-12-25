@@ -15,6 +15,7 @@ static PKT_B0: AtomicU8 = AtomicU8::new(0);
 static PKT_B1: AtomicU8 = AtomicU8::new(0);
 static MOUSE_PRESENT: AtomicBool = AtomicBool::new(false);
 static IRQ_PACKETS: AtomicU64 = AtomicU64::new(0);
+static USB_PACKETS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy)]
 pub struct MouseSnapshot {
@@ -25,6 +26,7 @@ pub struct MouseSnapshot {
     pub right: bool,
     pub middle: bool,
     pub packets: u64,
+    pub usb_packets: u64,
     pub clicks: u64,
 }
 
@@ -35,6 +37,7 @@ struct MouseState {
     max_y: i32,
     buttons: u8,
     clicks: u64,
+    usb_dirty: bool,
 }
 
 static MOUSE_STATE: Mutex<MouseState> = Mutex::new(MouseState {
@@ -44,6 +47,7 @@ static MOUSE_STATE: Mutex<MouseState> = Mutex::new(MouseState {
     max_y: 799,
     buttons: 0,
     clicks: 0,
+    usb_dirty: false,
 });
 
 unsafe fn wait_write() -> bool {
@@ -210,9 +214,30 @@ fn pop_packet() -> Option<u32> {
     Some(pkt)
 }
 
+/// Inject a USB xHCI HID Boot Mouse report (`dx`: right+, `dy`: down+, `buttons`: bit0=L, bit1=R, bit2=M).
+pub fn push_usb_report(dx: i32, dy: i32, buttons: u8) {
+    let mut st = MOUSE_STATE.lock();
+    st.x = (st.x + dx).clamp(0, st.max_x);
+    st.y = (st.y + dy).clamp(0, st.max_y);
+
+    let new_buttons = buttons & 0x07;
+    if (new_buttons & 0x01) != 0 && (st.buttons & 0x01) == 0 {
+        st.clicks = st.clicks.saturating_add(1);
+    }
+    st.buttons = new_buttons;
+    st.usb_dirty = true;
+    USB_PACKETS.fetch_add(1, Ordering::Relaxed);
+}
+
 pub fn poll_update() -> Option<MouseSnapshot> {
     let mut updated = false;
     let mut st = MOUSE_STATE.lock();
+
+    if st.usb_dirty {
+        st.usb_dirty = false;
+        updated = true;
+    }
+
     while let Some(pkt) = pop_packet() {
         let b0 = (pkt & 0xFF) as u8;
         let b1 = ((pkt >> 8) & 0xFF) as u8;
@@ -234,21 +259,36 @@ pub fn poll_update() -> Option<MouseSnapshot> {
         st.buttons = new_buttons;
         updated = true;
     }
+
     if !updated {
         return None;
     }
-    Some(snapshot_locked(&st))
-}
 
-fn snapshot_locked(st: &MouseState) -> MouseSnapshot {
-    MouseSnapshot {
-        present: MOUSE_PRESENT.load(Ordering::Acquire),
+    let usb_pkts = USB_PACKETS.load(Ordering::Relaxed);
+    Some(MouseSnapshot {
+        present: MOUSE_PRESENT.load(Ordering::Acquire) || usb_pkts > 0,
         x: st.x as usize,
         y: st.y as usize,
         left: (st.buttons & 0x01) != 0,
         right: (st.buttons & 0x02) != 0,
         middle: (st.buttons & 0x04) != 0,
         packets: IRQ_PACKETS.load(Ordering::Relaxed),
+        usb_packets: usb_pkts,
+        clicks: st.clicks,
+    })
+}
+
+fn snapshot_locked(st: &MouseState) -> MouseSnapshot {
+    let usb_pkts = USB_PACKETS.load(Ordering::Relaxed);
+    MouseSnapshot {
+        present: MOUSE_PRESENT.load(Ordering::Acquire) || usb_pkts > 0,
+        x: st.x as usize,
+        y: st.y as usize,
+        left: (st.buttons & 0x01) != 0,
+        right: (st.buttons & 0x02) != 0,
+        middle: (st.buttons & 0x04) != 0,
+        packets: IRQ_PACKETS.load(Ordering::Relaxed),
+        usb_packets: usb_pkts,
         clicks: st.clicks,
     }
 }

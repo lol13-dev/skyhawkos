@@ -56,10 +56,13 @@ OVMF_CODE := $(firstword $(wildcard \
 
 QEMU           := qemu-system-x86_64
 QEMU_CPU       ?= qemu64,+smep,+smap,+umip
-QEMU_COMMON    := -M q35 -cpu $(QEMU_CPU) -m 512M -vga std -serial stdio \
+QEMU_COMMON    := -M q35 -cpu qemu64,+smep,+smap,+umip -m 512M -vga std -serial stdio \
                   -no-reboot -no-shutdown -cdrom $(ISO_FILE) -boot d \
                   -drive id=skyhawk_disk,file=$(DISK_IMG),format=raw,if=none \
-                  -device ide-hd,drive=skyhawk_disk,bus=ide.0
+                  -device ide-hd,drive=skyhawk_disk,bus=ide.0 \
+                  -device qemu-xhci,id=xhci \
+                  -device usb-kbd,bus=xhci.0 \
+                  -device usb-mouse,bus=xhci.0
 
 .PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer initrd
 

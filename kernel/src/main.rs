@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+use alloc::string::String;
+
 mod arch;
 mod drivers;
 mod fs;
@@ -898,6 +900,8 @@ fn execute_raven_command(
             term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
             term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
             term.push_line("  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks", Rgb::TEXT_MAIN);
+            term.push_line("  lspci                - Enumerate PCI/PCIe bus devices & storage controllers", Rgb::TEXT_MAIN);
+            term.push_line("  disk [test]          - Show AHCI SATA drive or run DMA persistence test", Rgb::TEXT_MAIN);
             term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
         }
         "ls" => {
@@ -1418,6 +1422,163 @@ fn execute_raven_command(
                 Rgb::SKY_BLUE,
             );
         }
+        "lspci" => {
+            let devs = drivers::pci::list();
+            if devs.is_empty() {
+                term.push_line("No PCI/PCIe devices enumerated.", Rgb::AMBER);
+            } else {
+                term.push_line(
+                    "BDF      VID:DID    VENDOR       CLASS           IRQ  MMIO BAR",
+                    Rgb::SKY_BLUE,
+                );
+                for d in &devs {
+                    let bar_str = if d.is_ahci() {
+                        alloc::format!("ABAR=0x{:08X}", d.abar_phys())
+                    } else if d.bar0_phys() != 0 {
+                        alloc::format!("BAR0=0x{:08X}", d.bar0_phys())
+                    } else if d.header_type == 1 {
+                        String::from("PCIe Bridge")
+                    } else {
+                        String::from("-")
+                    };
+                    let col = if d.is_ahci() || d.is_nvme() {
+                        Rgb::EMERALD
+                    } else {
+                        Rgb::TEXT_MAIN
+                    };
+                    term.push_line(
+                        &alloc::format!(
+                            "{:02X}:{:02X}.{}  {:04X}:{:04X}  {:<11}  {:<14}  {:>3}  {}",
+                            d.bus,
+                            d.device,
+                            d.function,
+                            d.vendor_id,
+                            d.device_id,
+                            drivers::pci::vendor_name(d.vendor_id),
+                            drivers::pci::class_name(d.class_code, d.subclass, d.prog_if),
+                            d.irq_line,
+                            bar_str
+                        ),
+                        col,
+                    );
+                }
+                term.push_line(
+                    &alloc::format!("Total: {} PCI/PCIe device(s) discovered", devs.len()),
+                    Rgb::TEXT_MUTED,
+                );
+            }
+        }
+        "disk" => {
+            let Some(info) = drivers::ahci::info() else {
+                term.push_line("No AHCI SATA disk attached.", Rgb::AMBER);
+                return false;
+            };
+
+            if matches!(parts.next(), Some("test")) {
+                const SCRATCH_LBA: u64 = 100;
+                const MAGIC: &[u8; 8] = b"SKYHAWK!";
+                let mut prev = [0u8; drivers::ahci::SECTOR_SIZE];
+                if drivers::ahci::read_sectors(SCRATCH_LBA, 1, &mut prev).is_ok() {
+                    if &prev[0..8] == MAGIC {
+                        let prev_seq =
+                            u64::from_le_bytes(prev[8..16].try_into().unwrap_or([0; 8]));
+                        let prev_ticks =
+                            u64::from_le_bytes(prev[16..24].try_into().unwrap_or([0; 8]));
+                        term.push_line(
+                            &alloc::format!(
+                                "[PERSIST] Found prior stamp on LBA {}: seq=#{} (saved at {}ms)",
+                                SCRATCH_LBA,
+                                prev_seq,
+                                prev_ticks * 10
+                            ),
+                            Rgb::SKY_BLUE,
+                        );
+                    } else {
+                        term.push_line(
+                            &alloc::format!(
+                                "[DISK] LBA {} currently blank — writing first persistent stamp...",
+                                SCRATCH_LBA
+                            ),
+                            Rgb::TEXT_MUTED,
+                        );
+                    }
+                }
+
+                let next_seq = if &prev[0..8] == MAGIC {
+                    u64::from_le_bytes(prev[8..16].try_into().unwrap_or([0; 8])).saturating_add(1)
+                } else {
+                    1
+                };
+                let now_ticks = arch::x86_64::pic::ticks();
+
+                let mut tx = [0u8; drivers::ahci::SECTOR_SIZE];
+                tx[0..8].copy_from_slice(MAGIC);
+                tx[8..16].copy_from_slice(&next_seq.to_le_bytes());
+                tx[16..24].copy_from_slice(&now_ticks.to_le_bytes());
+                let tag = b"skyhawkOS A006 AHCI DMA Persistent Sector OK";
+                tx[24..24 + tag.len()].copy_from_slice(tag);
+
+                match drivers::ahci::write_sectors(SCRATCH_LBA, 1, &tx) {
+                    Ok(()) => {
+                        let mut rx = [0u8; drivers::ahci::SECTOR_SIZE];
+                        match drivers::ahci::read_sectors(SCRATCH_LBA, 1, &mut rx) {
+                            Ok(()) if rx == tx => {
+                                term.push_line(
+                                    &alloc::format!(
+                                        "[PASS] AHCI DMA write + read-back verified on LBA {} (seq=#{}, 512/512B match)",
+                                        SCRATCH_LBA,
+                                        next_seq
+                                    ),
+                                    Rgb::EMERALD,
+                                );
+                                term.push_line(
+                                    "Restart QEMU & run 'disk test' again to verify cross-reboot persistence!",
+                                    Rgb::TEXT_MUTED,
+                                );
+                            }
+                            Ok(()) => {
+                                term.push_line("[FAIL] Read-back mismatch on LBA 100!", Rgb::ROSE);
+                            }
+                            Err(e) => {
+                                term.push_line(
+                                    &alloc::format!("[FAIL] AHCI DMA read error: {}", e),
+                                    Rgb::ROSE,
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        term.push_line(
+                            &alloc::format!("[FAIL] AHCI DMA write error: {}", e),
+                            Rgb::ROSE,
+                        );
+                    }
+                }
+            } else {
+                term.push_line(
+                    &alloc::format!(
+                        "AHCI v{}.{} (ABAR=0x{:08X}) | Port {}: '{}'",
+                        info.version_major,
+                        info.version_minor,
+                        info.abar_phys,
+                        info.port,
+                        info.model
+                    ),
+                    Rgb::EMERALD,
+                );
+                term.push_line(
+                    &alloc::format!(
+                        "Capacity: {} MiB ({} sectors x 512B) | DMA I/O: reads={} writes={}",
+                        info.size_mb, info.sectors, info.reads, info.writes
+                    ),
+                    Rgb::SKY_BLUE,
+                );
+                term.push_line(
+                    "Tip: run 'disk test' to verify 512B DMA read/write persistence",
+                    Rgb::TEXT_MUTED,
+                );
+            }
+        }
         "clear" | "cls" => {
             term.clear();
         }
@@ -1530,6 +1691,8 @@ pub extern "C" fn kmain() -> ! {
 
     arch::x86_64::pic::init();
     let _apic_status = arch::x86_64::apic::init();
+    let _pci_count = drivers::pci::init();
+    let _ahci_drive = drivers::ahci::init();
     let win32_report = if mem_report.heap_verified {
         win32_abi::init()
     } else {

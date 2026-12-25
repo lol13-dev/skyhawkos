@@ -18,6 +18,7 @@ MINGW_CFLAGS   := -O2 -Wall -Wextra -Werror -nostdlib -fno-builtin \
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console -Wl,--dynamicbase
 INITRD_DIR     := $(BUILD_DIR)/initrd
 INITRD_TAR     := $(BUILD_DIR)/initrd.tar
+DISK_IMG       := $(BUILD_DIR)/skyhawk-disk.img
 
 TARGET         := x86_64-unknown-none
 PROFILE        ?= release
@@ -55,8 +56,10 @@ OVMF_CODE := $(firstword $(wildcard \
 
 QEMU           := qemu-system-x86_64
 QEMU_CPU       ?= qemu64,+smep,+smap,+umip
-QEMU_COMMON    := -M q35 -cpu $(QEMU_CPU) -m 512M -vga std -serial stdio -no-reboot -no-shutdown \
-                  -cdrom $(ISO_FILE) -boot d
+QEMU_COMMON    := -M q35 -cpu $(QEMU_CPU) -m 512M -vga std -serial stdio \
+                  -no-reboot -no-shutdown -cdrom $(ISO_FILE) -boot d \
+                  -drive id=skyhawk_disk,file=$(DISK_IMG),format=raw,if=none \
+                  -device ide-hd,drive=skyhawk_disk,bus=ide.0
 
 .PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer initrd
 
@@ -116,7 +119,12 @@ iso: kernel limine $(INITRD_TAR)
 	$(LIMINE_DIR)/limine bios-install $(ISO_FILE)
 	@echo "[OK   ] Built $(ISO_FILE) successfully."
 
-run: iso
+$(DISK_IMG):
+	@mkdir -p $(BUILD_DIR)
+	@echo "[DISK ] Creating 32 MiB persistent SATA disk image -> $(DISK_IMG)"
+	dd if=/dev/zero of=$(DISK_IMG) bs=1M count=32 status=none
+
+run: iso $(DISK_IMG)
 ifneq ($(OVMF_CODE),)
 	@echo "[QEMU ] Booting $(ISO_FILE) in UEFI GOP mode ($(OVMF_CODE))..."
 	$(QEMU) $(QEMU_COMMON) -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
@@ -125,13 +133,13 @@ else
 	$(QEMU) $(QEMU_COMMON)
 endif
 
-run-uefi: iso
+run-uefi: iso $(DISK_IMG)
 ifeq ($(OVMF_CODE),)
 	$(error OVMF UEFI firmware not found. Install 'ovmf' (Debian/Ubuntu) or 'edk2-ovmf' (Arch/Fedora), or pass OVMF_CODE=/path/to/OVMF_CODE.fd)
 endif
 	$(QEMU) $(QEMU_COMMON) -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
 
-run-bios: iso
+run-bios: iso $(DISK_IMG)
 	$(QEMU) $(QEMU_COMMON)
 
 clean:

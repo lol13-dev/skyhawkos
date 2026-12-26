@@ -141,18 +141,12 @@ pub extern "C" fn skyhawk_syscall_dispatch(frame: &mut SyscallFrame) {
             ) as u64;
         }
         n if n == win32_syscalls::SYS_WIN32_HEAP_ALLOC as u64 => {
-            frame.rax = win32_syscalls::syscall_heap_alloc(
-                frame.rdi,
-                frame.rsi as u32,
-                frame.rdx as usize,
-            );
+            frame.rax =
+                win32_syscalls::syscall_heap_alloc(frame.rdi, frame.rsi as u32, frame.rdx as usize);
         }
         n if n == win32_syscalls::SYS_WIN32_HEAP_FREE as u64 => {
-            frame.rax = win32_syscalls::syscall_heap_free(
-                frame.rdi,
-                frame.rsi as u32,
-                frame.rdx,
-            ) as u64;
+            frame.rax =
+                win32_syscalls::syscall_heap_free(frame.rdi, frame.rsi as u32, frame.rdx) as u64;
         }
         n if n == win32_syscalls::SYS_WIN32_READ_FILE as u64 => {
             frame.rax = win32_syscalls::syscall_read_file(
@@ -260,20 +254,25 @@ pub fn run_ring3_test(mode: Ring3Mode) -> Result<Ring3Outcome, &'static str> {
     let stack_flags =
         PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE | PageFlags::NO_EXECUTE;
 
-    if addr_space.map_page(USER_CODE_VA, code_phys, code_flags).is_err() {
+    if addr_space
+        .map_page(USER_CODE_VA, code_phys, code_flags)
+        .is_err()
+    {
         free_frame(code_phys);
         free_frame(stack_phys);
         return Err("Failed to map Ring-3 code page into process CR3");
     }
-    if addr_space.map_page(USER_STACK_VA, stack_phys, stack_flags).is_err() {
+    if addr_space
+        .map_page(USER_STACK_VA, stack_phys, stack_flags)
+        .is_err()
+    {
         free_frame(stack_phys);
         return Err("Failed to map Ring-3 stack page into process CR3");
     }
 
     let user_rsp = USER_STACK_VA + (PAGE_SIZE as u64) - 16;
     let kstack = ring0_stack_top();
-    let raw_exit =
-        unsafe { skyhawk_run_ring3(USER_CODE_VA, user_rsp, kstack, process_cr3) };
+    let raw_exit = unsafe { skyhawk_run_ring3(USER_CODE_VA, user_rsp, kstack, process_cr3) };
 
     drop(addr_space);
     let free_after = free_frame_count();

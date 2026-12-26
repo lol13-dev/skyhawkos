@@ -157,10 +157,7 @@ unsafe fn slice_from_phys(phys: u64, len: usize) -> Option<&'static [u8]> {
     let page_mask = PAGE_SIZE as u64 - 1;
     let page_off = (phys & page_mask) as usize;
     let phys_start = phys & !page_mask;
-    let phys_end = phys
-        .checked_add(len as u64)?
-        .checked_add(page_mask)?
-        & !page_mask;
+    let phys_end = phys.checked_add(len as u64)?.checked_add(page_mask)? & !page_mask;
     let map_bytes = phys_end.checked_sub(phys_start)?;
     let pages = (map_bytes / PAGE_SIZE as u64) as usize;
 
@@ -309,10 +306,7 @@ pub fn init(raw_rsdp_addr: u64, hhdm_offset: u64) -> AcpiSummary {
 
     // SAFETY: slice_from_phys maps the read-only firmware RSDP page if not in HHDM.
     let Some(rsdp) = (unsafe { slice_from_phys(rsdp_phys, 36) }) else {
-        crate::serial_println!(
-            "[ACPI] Failed to map RSDP at phys 0x{:012X}.",
-            rsdp_phys
-        );
+        crate::serial_println!("[ACPI] Failed to map RSDP at phys 0x{:012X}.", rsdp_phys);
         return AcpiSummary::default();
     };
     if &rsdp[0..8] != b"RSD PTR " {
@@ -353,7 +347,10 @@ pub fn init(raw_rsdp_addr: u64, hhdm_offset: u64) -> AcpiSummary {
 
     // Read root XSDT/RSDT header (36 bytes), then full table
     let Some(root_hdr) = (unsafe { slice_from_phys(root_phys, 36) }) else {
-        crate::serial_println!("[ACPI] Failed to read root SDT header at 0x{:012X}.", root_phys);
+        crate::serial_println!(
+            "[ACPI] Failed to read root SDT header at 0x{:012X}.",
+            root_phys
+        );
         *ACPI_SUMMARY.lock() = Some(summary.clone());
         return summary;
     };
@@ -428,7 +425,11 @@ pub fn init(raw_rsdp_addr: u64, hhdm_offset: u64) -> AcpiSummary {
             summary.madt.ioapic_count,
             summary.madt.ioapic_phys,
             summary.madt.iso_count,
-            if summary.madt.has_legacy_pic { "8259" } else { "NONE" }
+            if summary.madt.has_legacy_pic {
+                "8259"
+            } else {
+                "NONE"
+            }
         );
     }
     if summary.fadt.present {

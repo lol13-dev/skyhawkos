@@ -206,7 +206,11 @@ unsafe fn exec_dma_cmd(
     fis.lba0 = (lba & 0xFF) as u8;
     fis.lba1 = ((lba >> 8) & 0xFF) as u8;
     fis.lba2 = ((lba >> 16) & 0xFF) as u8;
-    fis.device = if ata_cmd == ATA_CMD_IDENTIFY { 0 } else { 1 << 6 };
+    fis.device = if ata_cmd == ATA_CMD_IDENTIFY {
+        0
+    } else {
+        1 << 6
+    };
     fis.lba3 = ((lba >> 24) & 0xFF) as u8;
     fis.lba4 = ((lba >> 32) & 0xFF) as u8;
     fis.lba5 = ((lba >> 40) & 0xFF) as u8;
@@ -266,8 +270,7 @@ fn parse_identify_info(buf: &[u8; SECTOR_SIZE]) -> (String, u64) {
     };
 
     let sectors_48 = u64::from_le_bytes([
-        buf[200], buf[201], buf[202], buf[203],
-        buf[204], buf[205], buf[206], buf[207],
+        buf[200], buf[201], buf[202], buf[203], buf[204], buf[205], buf[206], buf[207],
     ]);
     let sectors = if sectors_48 != 0 {
         sectors_48
@@ -343,11 +346,7 @@ pub fn init() -> Option<AhciDriveInfo> {
                         port
                     );
                 }
-                _ => crate::serial_println!(
-                    "[AHCI] Port {}: SATA device sig=0x{:08X}",
-                    port,
-                    sig
-                ),
+                _ => crate::serial_println!("[AHCI] Port {}: SATA device sig=0x{:08X}", port, sig),
             }
         }
         (v_maj, v_min, found_ata)

@@ -191,13 +191,41 @@ struct Rgb {
 }
 
 impl Rgb {
-    const SKY_BLUE: Self = Self { r: 0x38, g: 0xBD, b: 0xF8 }; // #38BDF8
-    const OBSIDIAN: Self = Self { r: 0x09, g: 0x0D, b: 0x16 }; // #090D16
-    const GLASS_DARK: Self = Self { r: 0x0B, g: 0x11, b: 0x1E };
-    const TEXT_PRIMARY: Self = Self { r: 0xF1, g: 0xF5, b: 0xF9 };
-    const TEXT_MUTED: Self = Self { r: 0x94, g: 0xA3, b: 0xB8 };
-    const EMERALD: Self = Self { r: 0x34, g: 0xD3, b: 0x99 };
-    const AMBER: Self = Self { r: 0xFB, g: 0xBF, b: 0x24 };
+    const SKY_BLUE: Self = Self {
+        r: 0x38,
+        g: 0xBD,
+        b: 0xF8,
+    }; // #38BDF8
+    const OBSIDIAN: Self = Self {
+        r: 0x09,
+        g: 0x0D,
+        b: 0x16,
+    }; // #090D16
+    const GLASS_DARK: Self = Self {
+        r: 0x0B,
+        g: 0x11,
+        b: 0x1E,
+    };
+    const TEXT_PRIMARY: Self = Self {
+        r: 0xF1,
+        g: 0xF5,
+        b: 0xF9,
+    };
+    const TEXT_MUTED: Self = Self {
+        r: 0x94,
+        g: 0xA3,
+        b: 0xB8,
+    };
+    const EMERALD: Self = Self {
+        r: 0x34,
+        g: 0xD3,
+        b: 0x99,
+    };
+    const AMBER: Self = Self {
+        r: 0xFB,
+        g: 0xBF,
+        b: 0x24,
+    };
 
     #[inline]
     fn lerp(a: Self, b: Self, num: u32, den: u32) -> Self {
@@ -545,10 +573,7 @@ fn collect_telemetry(
     mem: arch::x86_64::memory::MemoryReport,
     win32: win32_abi::Win32AbiReport,
 ) -> BootTelemetry {
-    let hhdm_offset = HHDM_REQUEST
-        .get_response()
-        .map(|r| r.offset())
-        .unwrap_or(0);
+    let hhdm_offset = HHDM_REQUEST.get_response().map(|r| r.offset()).unwrap_or(0);
 
     let mut usable_bytes: u64 = 0;
     if let Some(mmap) = MEMORY_MAP_REQUEST.get_response() {
@@ -625,7 +650,11 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
             pstr_tenths_w % 10,
             batt_tenths_h / 10,
             batt_tenths_h % 10,
-            if t.cpu.is_hypervisor != 0 { "QEMU-VM" } else { "ACTIVE" }
+            if t.cpu.is_hypervisor != 0 {
+                "QEMU-VM"
+            } else {
+                "ACTIVE"
+            }
         );
     }
 
@@ -682,7 +711,11 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     row_y += line_step;
 
     line = StackStr::new();
-    let _ = write!(line, "LIMINE HHDM: 0x{:016X}  [LONG MODE 64-BIT]", t.hhdm_offset);
+    let _ = write!(
+        line,
+        "LIMINE HHDM: 0x{:016X}  [LONG MODE 64-BIT]",
+        t.hhdm_offset
+    );
     canvas.draw_text(lx, row_y, line.as_str(), 1, Rgb::TEXT_MUTED);
     row_y += line_step;
 
@@ -770,14 +803,22 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
         row_y + 26,
         line.as_str(),
         1,
-        if t.idt_verified { Rgb::SKY_BLUE } else { Rgb::AMBER },
+        if t.idt_verified {
+            Rgb::SKY_BLUE
+        } else {
+            Rgb::AMBER
+        },
     );
     line = StackStr::new();
     let _ = write!(
         line,
         "VMM / HEAP: 4-Lvl Paging + {} KiB Heap [{}] ({} free frames)",
         t.mem.heap_size_kb,
-        if t.mem.heap_verified { "ALLOC OK" } else { "OFFLINE" },
+        if t.mem.heap_verified {
+            "ALLOC OK"
+        } else {
+            "OFFLINE"
+        },
         t.mem.free_frames
     );
     canvas.draw_text(
@@ -785,7 +826,11 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
         row_y + 48,
         line.as_str(),
         1,
-        if t.mem.heap_verified { Rgb::EMERALD } else { Rgb::AMBER },
+        if t.mem.heap_verified {
+            Rgb::EMERALD
+        } else {
+            Rgb::AMBER
+        },
     );
     line = StackStr::new();
     let smc_color = if t.power.smc.present {
@@ -813,9 +858,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
         let _ = write!(
             line,
             "WIN32 ABI : PE32+ (.exe) [CPL=3 CR3]  reloc={}  IAT={}  leaked={}",
-            t.win32.relocs_applied,
-            t.win32.imports_resolved,
-            t.win32.leaked_frames
+            t.win32.relocs_applied, t.win32.imports_resolved, t.win32.leaked_frames
         );
         Rgb::EMERALD
     } else {
@@ -825,10 +868,8 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(lx, row_y + 92, line.as_str(), 1, win32_color);
 }
 
-static PREXURE_DAEMON_TICKS: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-static IDLE_WORKER_TICKS: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
+static PREXURE_DAEMON_TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static IDLE_WORKER_TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 fn prexure_daemon_task(smc_present: u64) -> ! {
     loop {
@@ -849,12 +890,9 @@ fn idle_worker_task(_arg: u64) -> ! {
 
 static PREEMPT_WORKER_PID: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(u32::MAX);
-static BURN_STOP_TICK: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-static BURN_ITERS: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-static BURN_DONE: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(true);
+static BURN_STOP_TICK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static BURN_ITERS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static BURN_DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 
 fn preempt_worker_task(_arg: u64) -> ! {
     loop {
@@ -889,32 +927,114 @@ fn execute_raven_command(
     match head {
         "help" | "?" => {
             term.push_line("Available skyhawkOS A007 commands:", Rgb::SKY_BLUE);
-            term.push_line("  help                 - Show this command list", Rgb::TEXT_MAIN);
-            term.push_line("  cpu                  - Display CPUID vendor, family & flags", Rgb::TEXT_MAIN);
-            term.push_line("  mem                  - Show PMM frames, CR3 & 4 MiB heap stats", Rgb::TEXT_MAIN);
-            term.push_line("  prexure [eco|bal|perf] - Inspect or switch PreXure profile", Rgb::TEXT_MAIN);
-            term.push_line("  exe                  - Run live PE32+ (.exe) Win64 ABI test", Rgb::TEXT_MAIN);
-            term.push_line("  ls [/disk|/initrd]   - List files in /initrd or persistent /disk", Rgb::TEXT_MAIN);
-            term.push_line("  cat <file>           - Display a text file from /disk or /initrd", Rgb::TEXT_MAIN);
-            term.push_line("  write <file> <text>  - Write persistent text file to /disk", Rgb::TEXT_MAIN);
-            term.push_line("  cp <src> <dst>       - Copy file into persistent /disk", Rgb::TEXT_MAIN);
-            term.push_line("  rm <file>            - Delete file from /disk", Rgb::TEXT_MAIN);
-            term.push_line("  run <app.exe>        - Launch PE32+ .exe from /disk or /initrd", Rgb::TEXT_MAIN);
-            term.push_line("  uptime               - Show 100 Hz PIT timer uptime", Rgb::TEXT_MAIN);
-            term.push_line("  ver                  - Show skyhawkOS A007 build credits", Rgb::TEXT_MAIN);
-            term.push_line("  sec                  - Show hardware security mitigations", Rgb::TEXT_MAIN);
-            term.push_line("  preempt              - Test LAPIC hardware preemption on a CPU-hog task", Rgb::TEXT_MAIN);
-            term.push_line("  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests", Rgb::TEXT_MAIN);
-            term.push_line("  ps                   - Show active kernel tasks & context switches", Rgb::TEXT_MAIN);
-            term.push_line("  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks", Rgb::TEXT_MAIN);
-            term.push_line("  usb                  - Show USB xHCI controller & HID keyboard/mouse devices", Rgb::TEXT_MAIN);
-            term.push_line("  lspci                - Enumerate PCI/PCIe bus devices & storage controllers", Rgb::TEXT_MAIN);
-            term.push_line("  acpi                 - Inspect ACPI RSDP/XSDT/MADT/FADT/MCFG tables", Rgb::TEXT_MAIN);
-            term.push_line("  hwprobe              - Bare-metal MacBook A1707 hardware readiness report", Rgb::TEXT_MAIN);
-            term.push_line("  smc                  - Live AppleSMC, Intel RAPL & VoltageShift readout", Rgb::TEXT_MAIN);
-            term.push_line("  hwlog                - Save bare-metal hardware report to /disk/HWLOG.TXT", Rgb::TEXT_MAIN);
-            term.push_line("  disk [format]        - Show AHCI SATA + FAT32 volume info (or format)", Rgb::TEXT_MAIN);
-            term.push_line("  clear                - Clear Raven Terminal output", Rgb::TEXT_MAIN);
+            term.push_line(
+                "  help                 - Show this command list",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  cpu                  - Display CPUID vendor, family & flags",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  mem                  - Show PMM frames, CR3 & 4 MiB heap stats",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  prexure [eco|bal|perf] - Inspect or switch PreXure profile",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  exe                  - Run live PE32+ (.exe) Win64 ABI test",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  ls [/disk|/initrd]   - List files in /initrd or persistent /disk",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  cat <file>           - Display a text file from /disk or /initrd",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  write <file> <text>  - Write persistent text file to /disk",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  cp <src> <dst>       - Copy file into persistent /disk",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  rm <file>            - Delete file from /disk",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  run <app.exe>        - Launch PE32+ .exe from /disk or /initrd",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  uptime               - Show 100 Hz PIT timer uptime",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  ver                  - Show skyhawkOS A007 build credits",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  sec                  - Show hardware security mitigations",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  preempt              - Test LAPIC hardware preemption on a CPU-hog task",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  ring3 [attack|attack-mem|attack-umip] - Isolated CR3 Ring-3 tests",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  ps                   - Show active kernel tasks & context switches",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  mouse                - Show PS/2 mouse (IRQ12) coordinates & clicks",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  usb                  - Show USB xHCI controller & HID keyboard/mouse devices",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  lspci                - Enumerate PCI/PCIe bus devices & storage controllers",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  acpi                 - Inspect ACPI RSDP/XSDT/MADT/FADT/MCFG tables",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  hwprobe              - Bare-metal MacBook A1707 hardware readiness report",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  smc                  - Live AppleSMC, Intel RAPL & VoltageShift readout",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  hwlog                - Save bare-metal hardware report to /disk/HWLOG.TXT",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  disk [format]        - Show AHCI SATA + FAT32 volume info (or format)",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  nvme [test]          - Show NVMe PCIe SSD info or run DMA persistence test",
+                Rgb::TEXT_MAIN,
+            );
+            term.push_line(
+                "  clear                - Clear Raven Terminal output",
+                Rgb::TEXT_MAIN,
+            );
         }
         "ls" => {
             let scope = parts.next();
@@ -931,7 +1051,11 @@ fn execute_raven_command(
                     term.push_line("  (empty)", Rgb::TEXT_MUTED);
                 } else {
                     for (name, len) in entries {
-                        let kind = if name.ends_with(".exe") { "PE32+" } else { "FILE " };
+                        let kind = if name.ends_with(".exe") {
+                            "PE32+"
+                        } else {
+                            "FILE "
+                        };
                         term.push_line(
                             &alloc::format!("  [{}]  {:18}  {:>6} bytes", kind, name, len),
                             Rgb::TEXT_MAIN,
@@ -944,7 +1068,12 @@ fn execute_raven_command(
                     let free_kb = fi.free_clusters as u64 * fi.cluster_bytes as u64 / 1024;
                     let total_kb = fi.total_clusters as u64 * fi.cluster_bytes as u64 / 1024;
                     term.push_line(
-                        &alloc::format!("Files in /disk (FAT32 '{}' -- {}/{} KiB free):", fi.label, free_kb, total_kb),
+                        &alloc::format!(
+                            "Files in /disk (FAT32 '{}' -- {}/{} KiB free):",
+                            fi.label,
+                            free_kb,
+                            total_kb
+                        ),
                         Rgb::EMERALD,
                     );
                     let entries = fs::fat32::list();
@@ -952,7 +1081,13 @@ fn execute_raven_command(
                         term.push_line("  (empty)", Rgb::TEXT_MUTED);
                     } else {
                         for (name, len) in entries {
-                            let kind = if name.eq_ignore_ascii_case("WELCOME.TXT") { "FILE " } else if name.to_ascii_lowercase().ends_with(".exe") { "PE32+" } else { "FILE " };
+                            let kind = if name.eq_ignore_ascii_case("WELCOME.TXT") {
+                                "FILE "
+                            } else if name.to_ascii_lowercase().ends_with(".exe") {
+                                "PE32+"
+                            } else {
+                                "FILE "
+                            };
                             term.push_line(
                                 &alloc::format!("  [{}]  {:18}  {:>6} bytes", kind, name, len),
                                 Rgb::TEXT_MAIN,
@@ -977,7 +1112,12 @@ fn execute_raven_command(
                         }
                     } else {
                         term.push_line(
-                            &alloc::format!("'{}' is a binary file ({} bytes). Use: run {}", target, bytes.len(), target),
+                            &alloc::format!(
+                                "'{}' is a binary file ({} bytes). Use: run {}",
+                                target,
+                                bytes.len(),
+                                target
+                            ),
                             Rgb::AMBER,
                         );
                     }
@@ -1001,7 +1141,11 @@ fn execute_raven_command(
                 Ok(n) => {
                     serial_println!("[FAT32] Wrote /disk/{} ({} bytes)", filename, n);
                     term.push_line(
-                        &alloc::format!("[OK] Saved {} bytes to /disk/{} (FAT32 persistent)", n, filename),
+                        &alloc::format!(
+                            "[OK] Saved {} bytes to /disk/{} (FAT32 persistent)",
+                            n,
+                            filename
+                        ),
                         Rgb::EMERALD,
                     );
                 }
@@ -1019,10 +1163,25 @@ fn execute_raven_command(
             };
             match fs::fat32::write(dst, &bytes) {
                 Ok(n) => {
-                    let clean_dst = dst.trim_start_matches('/').strip_prefix("disk/").unwrap_or(dst.trim_start_matches('/'));
-                    serial_println!("[FAT32] Copied {}:{} -> /disk/{} ({} bytes)", src_mount, src, clean_dst, n);
+                    let clean_dst = dst
+                        .trim_start_matches('/')
+                        .strip_prefix("disk/")
+                        .unwrap_or(dst.trim_start_matches('/'));
+                    serial_println!(
+                        "[FAT32] Copied {}:{} -> /disk/{} ({} bytes)",
+                        src_mount,
+                        src,
+                        clean_dst,
+                        n
+                    );
                     term.push_line(
-                        &alloc::format!("[OK] Copied {} ({}) -> /disk/{} ({} bytes)", src, src_mount, clean_dst, n),
+                        &alloc::format!(
+                            "[OK] Copied {} ({}) -> /disk/{} ({} bytes)",
+                            src,
+                            src_mount,
+                            clean_dst,
+                            n
+                        ),
                         Rgb::EMERALD,
                     );
                 }
@@ -1126,7 +1285,11 @@ fn execute_raven_command(
                             term.push_line(line, Rgb::SKY_BLUE);
                         }
                     }
-                    let leak_col = if res.leaked_frames == 0 { Rgb::EMERALD } else { Rgb::ROSE };
+                    let leak_col = if res.leaked_frames == 0 {
+                        Rgb::EMERALD
+                    } else {
+                        Rgb::ROSE
+                    };
                     if let Some(vec) = res.fault_vector {
                         term.push_line(
                             &alloc::format!(
@@ -1164,7 +1327,10 @@ fn execute_raven_command(
             term.push_line(
                 &alloc::format!(
                     "CPU: {} (Family {}, Model {}, Stepping {})",
-                    vendor, telemetry.cpu.family, telemetry.cpu.model, telemetry.cpu.stepping
+                    vendor,
+                    telemetry.cpu.family,
+                    telemetry.cpu.model,
+                    telemetry.cpu.stepping
                 ),
                 Rgb::EMERALD,
             );
@@ -1185,7 +1351,9 @@ fn execute_raven_command(
             term.push_line(
                 &alloc::format!(
                     "RAM: {} MB usable | HHDM: 0x{:016X} | CR3: 0x{:012X}",
-                    telemetry.usable_ram_mb, telemetry.hhdm_offset, telemetry.mem.cr3_phys
+                    telemetry.usable_ram_mb,
+                    telemetry.hhdm_offset,
+                    telemetry.mem.cr3_phys
                 ),
                 Rgb::EMERALD,
             );
@@ -1196,7 +1364,11 @@ fn execute_raven_command(
                     telemetry.mem.total_frames,
                     telemetry.mem.heap_size_kb,
                     telemetry.mem.heap_start,
-                    if telemetry.mem.heap_verified { "ALLOC OK" } else { "OFFLINE" }
+                    if telemetry.mem.heap_verified {
+                        "ALLOC OK"
+                    } else {
+                        "OFFLINE"
+                    }
                 ),
                 Rgb::TEXT_MAIN,
             );
@@ -1239,7 +1411,11 @@ fn execute_raven_command(
                         telemetry.power.prexure.core_uv_mv,
                         telemetry.power.system_mw / 1_000,
                         (telemetry.power.system_mw % 1_000) / 100,
-                        if telemetry.power.smc.present { "ONLINE" } else { "ABSENT" }
+                        if telemetry.power.smc.present {
+                            "ONLINE"
+                        } else {
+                            "ABSENT"
+                        }
                     ),
                     Rgb::SKY_BLUE,
                 );
@@ -1265,7 +1441,10 @@ fn execute_raven_command(
                     Rgb::EMERALD,
                 );
             } else {
-                term.push_line("[FAIL] Ring-3 PE32+ test failed (check serial log)", Rgb::ROSE);
+                term.push_line(
+                    "[FAIL] Ring-3 PE32+ test failed (check serial log)",
+                    Rgb::ROSE,
+                );
             }
         }
         "uptime" => {
@@ -1319,7 +1498,11 @@ fn execute_raven_command(
                     fpu.fcw,
                     fpu.mxcsr
                 ),
-                if fpu.enabled { Rgb::EMERALD } else { Rgb::AMBER },
+                if fpu.enabled {
+                    Rgb::EMERALD
+                } else {
+                    Rgb::AMBER
+                },
             );
         }
         "ring3" => {
@@ -1403,7 +1586,10 @@ fn execute_raven_command(
         }
         "ps" => {
             let (tasks, total_sw) = arch::x86_64::sched::snapshot();
-            term.push_line("PID  STATE     SWITCHES  CR3             NAME", Rgb::SKY_BLUE);
+            term.push_line(
+                "PID  STATE     SWITCHES  CR3             NAME",
+                Rgb::SKY_BLUE,
+            );
             for t in &tasks {
                 let col = match t.state {
                     arch::x86_64::sched::TaskState::Running => Rgb::EMERALD,
@@ -1423,10 +1609,8 @@ fn execute_raven_command(
                     col,
                 );
             }
-            let prex_ticks =
-                PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed);
-            let idle_ticks =
-                IDLE_WORKER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            let prex_ticks = PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            let idle_ticks = IDLE_WORKER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
             term.push_line(
                 &alloc::format!(
                     "Total switches: {} | prexure-d: {} ticks | idle-worker: {} ticks",
@@ -1461,7 +1645,10 @@ fn execute_raven_command(
         }
         "preempt" => {
             if !arch::x86_64::apic::is_enabled() {
-                term.push_line("[WARN] Local APIC timer offline; preemption test skipped.", Rgb::AMBER);
+                term.push_line(
+                    "[WARN] Local APIC timer offline; preemption test skipped.",
+                    Rgb::AMBER,
+                );
                 return false;
             }
             let pid = PREEMPT_WORKER_PID.load(core::sync::atomic::Ordering::Acquire);
@@ -1490,10 +1677,8 @@ fn execute_raven_command(
                 x86_64::instructions::hlt();
             }
 
-            let pre_delta =
-                arch::x86_64::sched::preemptions().saturating_sub(pre_before);
-            let apic_delta =
-                arch::x86_64::apic::ticks().saturating_sub(apic_before);
+            let pre_delta = arch::x86_64::sched::preemptions().saturating_sub(pre_before);
+            let apic_delta = arch::x86_64::apic::ticks().saturating_sub(apic_before);
             let iters = BURN_ITERS.load(core::sync::atomic::Ordering::Acquire);
             term.push_line(
                 &alloc::format!(
@@ -1523,7 +1708,9 @@ fn execute_raven_command(
             term.push_line(
                 &alloc::format!(
                     "Telemetry: {} PS/2 IRQ12 + {} USB xHCI packets | {} left-clicks",
-                    m.packets, m.usb_packets, m.clicks
+                    m.packets,
+                    m.usb_packets,
+                    m.clicks
                 ),
                 Rgb::SKY_BLUE,
             );
@@ -1546,7 +1733,10 @@ fn execute_raven_command(
                 Rgb::EMERALD,
             );
             if xs.devices.is_empty() {
-                term.push_line("  No USB HID boot keyboard/mouse attached.", Rgb::TEXT_MUTED);
+                term.push_line(
+                    "  No USB HID boot keyboard/mouse attached.",
+                    Rgb::TEXT_MUTED,
+                );
             } else {
                 for d in &xs.devices {
                     term.push_line(
@@ -1577,10 +1767,11 @@ fn execute_raven_command(
                     Rgb::SKY_BLUE,
                 );
                 for d in &devs {
+                    let bar0_64 = drivers::pci::read_bar_mmio_64(d, 0);
                     let bar_str = if d.is_ahci() {
                         alloc::format!("ABAR=0x{:08X}", d.abar_phys())
-                    } else if d.bar0_phys() != 0 {
-                        alloc::format!("BAR0=0x{:08X}", d.bar0_phys())
+                    } else if bar0_64 != 0 {
+                        alloc::format!("BAR0=0x{:010X}", bar0_64)
                     } else if d.header_type == 1 {
                         String::from("PCIe Bridge")
                     } else {
@@ -1615,7 +1806,10 @@ fn execute_raven_command(
         }
         "acpi" => {
             let Some(ac) = arch::x86_64::acpi::summary() else {
-                term.push_line("ACPI not initialized (no RSDP from bootloader).", Rgb::AMBER);
+                term.push_line(
+                    "ACPI not initialized (no RSDP from bootloader).",
+                    Rgb::AMBER,
+                );
                 return false;
             };
             if !ac.present {
@@ -1644,7 +1838,11 @@ fn execute_raven_command(
                         t.phys_addr,
                         if t.checksum_ok { "OK" } else { "BAD" }
                     ),
-                    if t.checksum_ok { Rgb::TEXT_MAIN } else { Rgb::ROSE },
+                    if t.checksum_ok {
+                        Rgb::TEXT_MAIN
+                    } else {
+                        Rgb::ROSE
+                    },
                 );
             }
             if ac.madt.present {
@@ -1683,7 +1881,10 @@ fn execute_raven_command(
                 term.push_line(
                     &alloc::format!(
                         "MCFG: PCIe ECAM=0x{:012X} seg={} buses {:02X}..{:02X}",
-                        m.base_phys, m.segment, m.start_bus, m.end_bus
+                        m.base_phys,
+                        m.segment,
+                        m.start_bus,
+                        m.end_bus
                     ),
                     Rgb::SKY_BLUE,
                 );
@@ -1698,35 +1899,64 @@ fn execute_raven_command(
                 .unwrap_or(telemetry.cpu.vendor.len());
             let vendor = core::str::from_utf8(&telemetry.cpu.vendor[..vendor_end]).unwrap_or("?");
             let devs = drivers::pci::list();
-            let has_xhci = devs.iter().any(|d| d.class_code == 0x0C && d.subclass == 0x03 && d.prog_if == 0x30);
+            let has_xhci = devs
+                .iter()
+                .any(|d| d.class_code == 0x0C && d.subclass == 0x03 && d.prog_if == 0x30);
             let has_nvme = drivers::pci::find_nvme().is_some();
             let has_ahci = drivers::pci::find_ahci().is_some();
             let has_apple_pci = devs.iter().any(|d| d.vendor_id == 0x106B);
             let acpi_opt = arch::x86_64::acpi::summary();
 
-            term.push_line("=== SKYHAWKOS BARE-METAL / A1707 HARDWARE PROBE ===", Rgb::SKY_BLUE);
+            term.push_line(
+                "=== SKYHAWKOS BARE-METAL / A1707 HARDWARE PROBE ===",
+                Rgb::SKY_BLUE,
+            );
             term.push_line(
                 &alloc::format!(
                     "Platform : {} | CPU: {} Fam {} Mod {} Step {} | HWP={}",
-                    if telemetry.cpu.is_hypervisor != 0 { "HYPERVISOR (VM)" } else { "BARE METAL SILICON" },
+                    if telemetry.cpu.is_hypervisor != 0 {
+                        "HYPERVISOR (VM)"
+                    } else {
+                        "BARE METAL SILICON"
+                    },
                     vendor,
                     telemetry.cpu.family,
                     telemetry.cpu.model,
                     telemetry.cpu.stepping,
-                    if telemetry.cpu.has_hwp != 0 { "YES" } else { "NO" }
+                    if telemetry.cpu.has_hwp != 0 {
+                        "YES"
+                    } else {
+                        "NO"
+                    }
                 ),
-                if telemetry.cpu.is_hypervisor == 0 { Rgb::EMERALD } else { Rgb::TEXT_MAIN },
+                if telemetry.cpu.is_hypervisor == 0 {
+                    Rgb::EMERALD
+                } else {
+                    Rgb::TEXT_MAIN
+                },
             );
             term.push_line(
                 &alloc::format!(
                     "Power    : AppleSMC={} | PreXure RAPL={} (rc={}) | MSR 0x150 UV={}mV (rc={})",
-                    if telemetry.power.smc.present { "LIVE" } else { "ABSENT" },
-                    if telemetry.power.prexure.active { "ACTIVE" } else { "STANDBY" },
+                    if telemetry.power.smc.present {
+                        "LIVE"
+                    } else {
+                        "ABSENT"
+                    },
+                    if telemetry.power.prexure.active {
+                        "ACTIVE"
+                    } else {
+                        "STANDBY"
+                    },
                     telemetry.power.prexure.rapl_rc,
                     telemetry.power.prexure.core_uv_mv,
                     telemetry.power.prexure.uv_rc
                 ),
-                if telemetry.power.prexure.active { Rgb::EMERALD } else { Rgb::AMBER },
+                if telemetry.power.prexure.active {
+                    Rgb::EMERALD
+                } else {
+                    Rgb::AMBER
+                },
             );
             if let Some(ac) = acpi_opt.as_ref().filter(|a| a.present) {
                 term.push_line(
@@ -1755,13 +1985,19 @@ fn execute_raven_command(
                 Rgb::SKY_BLUE,
             );
             let m = drivers::mouse::snapshot();
-            let usb_hids = drivers::xhci::status().map(|s| s.devices.len()).unwrap_or(0);
+            let usb_hids = drivers::xhci::status()
+                .map(|s| s.devices.len())
+                .unwrap_or(0);
             term.push_line(
                 &alloc::format!(
                     "Input/FS : PS/2 Mouse={} | USB HID={} | /disk FAT32={}",
                     if m.present { "ONLINE" } else { "OFFLINE" },
                     usb_hids,
-                    if fs::fat32::info().is_some() { "MOUNTED" } else { "NONE" }
+                    if fs::fat32::info().is_some() {
+                        "MOUNTED"
+                    } else {
+                        "NONE"
+                    }
                 ),
                 Rgb::TEXT_MAIN,
             );
@@ -1846,10 +2082,7 @@ fn execute_raven_command(
                 );
             } else {
                 term.push_line(
-                    &alloc::format!(
-                        "VoltageShift (MSR 0x150): guarded/locked (rc={})",
-                        rc_core
-                    ),
+                    &alloc::format!("VoltageShift (MSR 0x150): guarded/locked (rc={})", rc_core),
                     Rgb::TEXT_MUTED,
                 );
             }
@@ -1963,11 +2196,16 @@ fn execute_raven_command(
                     Ok(fi) => term.push_line(
                         &alloc::format!(
                             "[PASS] Formatted /disk '{}' ({}B clusters, {}/{} free clusters)",
-                            fi.label, fi.cluster_bytes, fi.free_clusters, fi.total_clusters
+                            fi.label,
+                            fi.cluster_bytes,
+                            fi.free_clusters,
+                            fi.total_clusters
                         ),
                         Rgb::EMERALD,
                     ),
-                    Err(e) => term.push_line(&alloc::format!("[FAIL] Format failed: {}", e), Rgb::ROSE),
+                    Err(e) => {
+                        term.push_line(&alloc::format!("[FAIL] Format failed: {}", e), Rgb::ROSE)
+                    }
                 }
             } else {
                 term.push_line(
@@ -1984,7 +2222,10 @@ fn execute_raven_command(
                 term.push_line(
                     &alloc::format!(
                         "Capacity: {} MiB ({} sectors x 512B) | DMA I/O: reads={} writes={}",
-                        info.size_mb, info.sectors, info.reads, info.writes
+                        info.size_mb,
+                        info.sectors,
+                        info.reads,
+                        info.writes
                     ),
                     Rgb::SKY_BLUE,
                 );
@@ -1994,7 +2235,11 @@ fn execute_raven_command(
                     term.push_line(
                         &alloc::format!(
                             "FAT32 /disk: '{}' (LBA={}, {}B clusters, {}/{} KiB free)",
-                            fi.label, fi.part_lba, fi.cluster_bytes, free_kb, total_kb
+                            fi.label,
+                            fi.part_lba,
+                            fi.cluster_bytes,
+                            free_kb,
+                            total_kb
                         ),
                         Rgb::EMERALD,
                     );
@@ -2003,12 +2248,128 @@ fn execute_raven_command(
                 }
             }
         }
+        "nvme" => {
+            let Some(ni) = drivers::nvme::info() else {
+                term.push_line("No NVMe Express SSD online.", Rgb::AMBER);
+                return false;
+            };
+
+            if matches!(parts.next(), Some("test")) {
+                const SCRATCH_LBA: u64 = 64;
+                const MAGIC: &[u8; 8] = b"SKYNVME!";
+                let mut prev = alloc::vec![0u8; ni.block_size];
+                if drivers::nvme::read_blocks(SCRATCH_LBA, 1, &mut prev).is_ok() {
+                    if &prev[0..8] == MAGIC {
+                        let prev_seq = u64::from_le_bytes(prev[8..16].try_into().unwrap_or([0; 8]));
+                        let prev_ticks =
+                            u64::from_le_bytes(prev[16..24].try_into().unwrap_or([0; 8]));
+                        term.push_line(
+                            &alloc::format!(
+                                "[PERSIST] Found prior NVMe stamp on LBA {}: seq=#{} (saved at {}ms)",
+                                SCRATCH_LBA,
+                                prev_seq,
+                                prev_ticks * 10
+                            ),
+                            Rgb::SKY_BLUE,
+                        );
+                    } else {
+                        term.push_line(
+                            &alloc::format!(
+                                "[NVME] LBA {} currently blank -- writing first persistent stamp...",
+                                SCRATCH_LBA
+                            ),
+                            Rgb::TEXT_MUTED,
+                        );
+                    }
+                }
+
+                let next_seq = if &prev[0..8] == MAGIC {
+                    u64::from_le_bytes(prev[8..16].try_into().unwrap_or([0; 8])).saturating_add(1)
+                } else {
+                    1
+                };
+                let now_ticks = arch::x86_64::pic::ticks();
+
+                let mut tx = alloc::vec![0u8; ni.block_size];
+                tx[0..8].copy_from_slice(MAGIC);
+                tx[8..16].copy_from_slice(&next_seq.to_le_bytes());
+                tx[16..24].copy_from_slice(&now_ticks.to_le_bytes());
+                let tag = b"skyhawkOS B001 NVMe PCIe PRP1 DMA Persistent Block OK";
+                tx[24..24 + tag.len()].copy_from_slice(tag);
+
+                match drivers::nvme::write_blocks(SCRATCH_LBA, 1, &tx) {
+                    Ok(()) => {
+                        let mut rx = alloc::vec![0u8; ni.block_size];
+                        match drivers::nvme::read_blocks(SCRATCH_LBA, 1, &mut rx) {
+                            Ok(()) if rx == tx => {
+                                serial_println!(
+                                    "[NVME] Persistence PASS on LBA {} (seq=#{}, {}/{}B match)",
+                                    SCRATCH_LBA,
+                                    next_seq,
+                                    ni.block_size,
+                                    ni.block_size
+                                );
+                                term.push_line(
+                                    &alloc::format!(
+                                        "[PASS] NVMe DMA write + read-back verified on LBA {} (seq=#{}, {}/{}B match)",
+                                        SCRATCH_LBA,
+                                        next_seq,
+                                        ni.block_size,
+                                        ni.block_size
+                                    ),
+                                    Rgb::EMERALD,
+                                );
+                            }
+                            Ok(()) => term.push_line("[FAIL] NVMe read-back mismatch!", Rgb::ROSE),
+                            Err(e) => term
+                                .push_line(&alloc::format!("[FAIL] NVMe read: {}", e), Rgb::ROSE),
+                        }
+                    }
+                    Err(e) => {
+                        term.push_line(&alloc::format!("[FAIL] NVMe write: {}", e), Rgb::ROSE)
+                    }
+                }
+            } else {
+                term.push_line(
+                    &alloc::format!(
+                        "NVMe v{}.{}.{} (BAR0=0x{:012X}) | NS{}: '{}' SN={} FW={}",
+                        ni.version_major,
+                        ni.version_minor,
+                        ni.version_tertiary,
+                        ni.bar0_phys,
+                        ni.nsid,
+                        ni.model,
+                        ni.serial,
+                        ni.firmware
+                    ),
+                    Rgb::EMERALD,
+                );
+                term.push_line(
+                    &alloc::format!(
+                        "Capacity: {} MiB ({} blocks x {}B) | DMA I/O: reads={} writes={}",
+                        ni.size_mb,
+                        ni.blocks,
+                        ni.block_size,
+                        ni.reads,
+                        ni.writes
+                    ),
+                    Rgb::SKY_BLUE,
+                );
+                term.push_line(
+                    "Tip: run 'nvme test' to verify NVMe PRP1 DMA persistence across reboots",
+                    Rgb::TEXT_MUTED,
+                );
+            }
+        }
         "clear" | "cls" => {
             term.clear();
         }
         _ => {
             term.push_line(
-                &alloc::format!("Unknown command '{}'. Type 'help' for available commands.", head),
+                &alloc::format!(
+                    "Unknown command '{}'. Type 'help' for available commands.",
+                    head
+                ),
                 Rgb::AMBER,
             );
         }
@@ -2061,9 +2422,7 @@ fn build_diag_info(
     }
 }
 
-fn build_prexure_panel_info(
-    t: &BootTelemetry,
-) -> desktop_raven::compositor::PrexurePanelInfo<'_> {
+fn build_prexure_panel_info(t: &BootTelemetry) -> desktop_raven::compositor::PrexurePanelInfo<'_> {
     desktop_raven::compositor::PrexurePanelInfo {
         profile: t.power.prexure.profile,
         active: t.power.prexure.active,
@@ -2125,6 +2484,7 @@ pub extern "C" fn kmain() -> ! {
     let _pci_count = drivers::pci::init();
     let _xhci_status = drivers::xhci::init();
     let _ahci_drive = drivers::ahci::init();
+    let _nvme_drive = drivers::nvme::init();
     let _fat32_vol = fs::fat32::init();
     let win32_report = if mem_report.heap_verified {
         win32_abi::init()
@@ -2134,14 +2494,8 @@ pub extern "C" fn kmain() -> ! {
 
     let mut telemetry = collect_telemetry(idt_verified, sec_status, mem_report, win32_report);
 
-    serial_println!(
-        "[BOOT] HHDM Offset   : 0x{:016X}",
-        telemetry.hhdm_offset
-    );
-    serial_println!(
-        "[BOOT] Usable RAM    : {} MB",
-        telemetry.usable_ram_mb
-    );
+    serial_println!("[BOOT] HHDM Offset   : 0x{:016X}", telemetry.hhdm_offset);
+    serial_println!("[BOOT] Usable RAM    : {} MB", telemetry.usable_ram_mb);
     serial_println!(
         "[FFI ] CPU Vendor    : {} (Family {}, Model {}, Stepping {})",
         telemetry.cpu.vendor_str(),
@@ -2230,7 +2584,11 @@ pub extern "C" fn kmain() -> ! {
         .map(|t| desktop_raven::compositor::Compositor::new(scr_w, scr_h, t));
     let mouse_present = drivers::mouse::init(scr_w, scr_h);
     let usb_has_mouse = drivers::xhci::status()
-        .map(|s| s.devices.iter().any(|d| d.kind == drivers::xhci::HidKind::Mouse))
+        .map(|s| {
+            s.devices
+                .iter()
+                .any(|d| d.kind == drivers::xhci::HidKind::Mouse)
+        })
         .unwrap_or(false);
 
     if let Some(canvas) = raven_canvas.as_mut() {
@@ -2247,16 +2605,19 @@ pub extern "C" fn kmain() -> ! {
     }
 
     serial_println!("[UI  ] desktop-raven floating window compositor online (3 windows).");
-    serial_println!("[OK  ] skyhawkOS A007 online — drag windows, click PreXure buttons, or type 'help'");
+    serial_println!(
+        "[OK  ] skyhawkOS A007 online — drag windows, click PreXure buttons, or type 'help'"
+    );
 
     arch::x86_64::sched::init();
-    let smc_arg = if telemetry.power.smc.present { 1u64 } else { 0u64 };
-    let pid_prex =
-        arch::x86_64::sched::spawn("prexure-d", prexure_daemon_task, smc_arg);
-    let pid_idle =
-        arch::x86_64::sched::spawn("idle-worker", idle_worker_task, 0);
-    let pid_preempt =
-        arch::x86_64::sched::spawn("preempt-worker", preempt_worker_task, 0);
+    let smc_arg = if telemetry.power.smc.present {
+        1u64
+    } else {
+        0u64
+    };
+    let pid_prex = arch::x86_64::sched::spawn("prexure-d", prexure_daemon_task, smc_arg);
+    let pid_idle = arch::x86_64::sched::spawn("idle-worker", idle_worker_task, 0);
+    let pid_preempt = arch::x86_64::sched::spawn("preempt-worker", preempt_worker_task, 0);
     if let Some(pid) = pid_preempt {
         PREEMPT_WORKER_PID.store(pid, core::sync::atomic::Ordering::Release);
     }
@@ -2265,10 +2626,8 @@ pub extern "C" fn kmain() -> ! {
 
     arch::x86_64::sched::yield_now();
     let (tasks_now, boot_switches) = arch::x86_64::sched::snapshot();
-    let prex_ok =
-        PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed);
-    let idle_ok =
-        IDLE_WORKER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let prex_ok = PREXURE_DAEMON_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let idle_ok = IDLE_WORKER_TICKS.load(core::sync::atomic::Ordering::Relaxed);
     serial_println!(
         "[SCHED] Multitasking online: {} tasks (prexure-d={:?}, idle-worker={:?}) | self-test switches={} prex={} idle={}",
         tasks_now.len(),
@@ -2327,12 +2686,8 @@ pub extern "C" fn kmain() -> ! {
                                     full_compose = false;
                                 }
                             }
-                            if execute_raven_command(
-                                &cmd,
-                                t,
-                                raven_canvas.as_mut(),
-                                &mut telemetry,
-                            ) {
+                            if execute_raven_command(&cmd, t, raven_canvas.as_mut(), &mut telemetry)
+                            {
                                 full_compose = true;
                             }
                         }

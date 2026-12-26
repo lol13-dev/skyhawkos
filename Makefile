@@ -19,6 +19,7 @@ MINGW_CFLAGS   := -O2 -Wall -Wextra -Werror -nostdlib -fno-builtin \
 INITRD_DIR     := $(BUILD_DIR)/initrd
 INITRD_TAR     := $(BUILD_DIR)/initrd.tar
 DISK_IMG       := $(BUILD_DIR)/skyhawk-disk.img
+NVME_IMG       := $(BUILD_DIR)/skyhawk-nvme.img
 
 TARGET         := x86_64-unknown-none
 PROFILE        ?= release
@@ -60,6 +61,8 @@ QEMU_COMMON    := -M q35 -cpu qemu64,+smep,+smap,+umip -m 512M -vga std -serial 
                   -no-reboot -no-shutdown -cdrom $(ISO_FILE) -boot d \
                   -drive id=skyhawk_disk,file=$(DISK_IMG),format=raw,if=none \
                   -device ide-hd,drive=skyhawk_disk,bus=ide.0 \
+                  -drive id=skyhawk_nvme,file=$(NVME_IMG),format=raw,if=none \
+                  -device nvme,drive=skyhawk_nvme,serial=SKYHAWK01 \
                   -device qemu-xhci,id=xhci \
                   -device usb-kbd,bus=xhci.0 \
                   -device usb-mouse,bus=xhci.0
@@ -127,7 +130,12 @@ $(DISK_IMG):
 	@echo "[DISK ] Creating 32 MiB persistent SATA disk image -> $(DISK_IMG)"
 	dd if=/dev/zero of=$(DISK_IMG) bs=1M count=32 status=none
 
-run: iso $(DISK_IMG)
+$(NVME_IMG):
+	@mkdir -p $(BUILD_DIR)
+	@echo "[NVME ] Creating 16 MiB persistent NVMe SSD image -> $(NVME_IMG)"
+	dd if=/dev/zero of=$(NVME_IMG) bs=1M count=16 status=none
+
+run: iso $(DISK_IMG) $(NVME_IMG)
 ifneq ($(OVMF_CODE),)
 	@echo "[QEMU ] Booting $(ISO_FILE) in UEFI GOP mode ($(OVMF_CODE))..."
 	$(QEMU) $(QEMU_COMMON) -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
@@ -136,13 +144,13 @@ else
 	$(QEMU) $(QEMU_COMMON)
 endif
 
-run-uefi: iso $(DISK_IMG)
+run-uefi: iso $(DISK_IMG) $(NVME_IMG)
 ifeq ($(OVMF_CODE),)
 	$(error OVMF UEFI firmware not found. Install 'ovmf' (Debian/Ubuntu) or 'edk2-ovmf' (Arch/Fedora), or pass OVMF_CODE=/path/to/OVMF_CODE.fd)
 endif
 	$(QEMU) $(QEMU_COMMON) -drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
 
-run-bios: iso $(DISK_IMG)
+run-bios: iso $(DISK_IMG) $(NVME_IMG)
 	$(QEMU) $(QEMU_COMMON)
 
 clean:

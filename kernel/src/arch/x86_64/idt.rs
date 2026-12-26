@@ -4,9 +4,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::gdt::{DOUBLE_FAULT_IST_INDEX, KERNEL_CS};
 use super::{
-    skyhawk_isr_64, skyhawk_isr_255, skyhawk_isr_stub_table, skyhawk_load_idt,
-    skyhawk_read_cr2, skyhawk_trigger_int3,
-    DescriptorTablePtr, InterruptFrame,
+    skyhawk_isr_255, skyhawk_isr_64, skyhawk_isr_stub_table, skyhawk_load_idt, skyhawk_read_cr2,
+    skyhawk_trigger_int3, DescriptorTablePtr, InterruptFrame,
 };
 
 const IDT_ENTRIES: usize = 256;

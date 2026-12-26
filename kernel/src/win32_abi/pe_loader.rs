@@ -17,8 +17,8 @@ use super::syscalls;
 const MSR_IA32_GS_BASE: u32 = 0xC000_0101;
 
 // PE32+ signature & machine constants
-const DOS_MAGIC: u16 = 0x5A4D;          // "MZ"
-const PE_SIGNATURE: u32 = 0x0000_4550;  // "PE\0\0"
+const DOS_MAGIC: u16 = 0x5A4D; // "MZ"
+const PE_SIGNATURE: u32 = 0x0000_4550; // "PE\0\0"
 const MACHINE_AMD64: u16 = 0x8664;
 const OPT_MAGIC_PE32_PLUS: u16 = 0x020B;
 
@@ -77,7 +77,7 @@ pub struct Peb64 {
     pub ldr: u64,
     pub process_parameters: u64,
     pub sub_system_data: u64,
-    pub process_heap: u64,       // +0x30
+    pub process_heap: u64, // +0x30
 }
 
 const _: () = assert!(offset_of!(Peb64, image_base_address) == 0x10);
@@ -86,20 +86,20 @@ const _: () = assert!(offset_of!(Peb64, process_heap) == 0x30);
 /// Minimal Windows x64 Thread Environment Block (TEB) pointed to by `GS_BASE`.
 #[repr(C, align(16))]
 pub struct Teb64 {
-    pub exception_list: u64,           // +0x00
-    pub stack_base: u64,               // +0x08
-    pub stack_limit: u64,              // +0x10
-    pub sub_system_tib: u64,           // +0x18
-    pub fiber_data: u64,               // +0x20
-    pub arbitrary_user_pointer: u64,   // +0x28
-    pub self_ptr: u64,                 // +0x30 (GS:[0x30])
-    pub environment_pointer: u64,      // +0x38
-    pub unique_process: u64,           // +0x40 (ClientId.UniqueProcess)
-    pub unique_thread: u64,            // +0x48 (ClientId.UniqueThread)
-    pub active_rpc_handle: u64,        // +0x50
-    pub tls_array_ptr: u64,            // +0x58
-    pub peb_ptr: u64,                  // +0x60 (GS:[0x60])
-    pub last_error_value: u32,         // +0x68
+    pub exception_list: u64,         // +0x00
+    pub stack_base: u64,             // +0x08
+    pub stack_limit: u64,            // +0x10
+    pub sub_system_tib: u64,         // +0x18
+    pub fiber_data: u64,             // +0x20
+    pub arbitrary_user_pointer: u64, // +0x28
+    pub self_ptr: u64,               // +0x30 (GS:[0x30])
+    pub environment_pointer: u64,    // +0x38
+    pub unique_process: u64,         // +0x40 (ClientId.UniqueProcess)
+    pub unique_thread: u64,          // +0x48 (ClientId.UniqueThread)
+    pub active_rpc_handle: u64,      // +0x50
+    pub tls_array_ptr: u64,          // +0x58
+    pub peb_ptr: u64,                // +0x60 (GS:[0x60])
+    pub last_error_value: u32,       // +0x68
     pub _pad: u32,
 }
 
@@ -136,9 +136,8 @@ impl LoadedPeImage {
         let user_rsp = USER_PE_STACK_VA + (USER_PE_STACK_PAGES * PAGE_SIZE) as u64 - 16;
         let kstack = ring0_stack_top();
         // SAFETY: The private CR3 maps strict W^X PE sections and user-mode TEB/PEB/stack.
-        let raw_exit = unsafe {
-            skyhawk_run_ring3(USER_WIN32_THUNK_VA, user_rsp, kstack, self.cr3_phys)
-        };
+        let raw_exit =
+            unsafe { skyhawk_run_ring3(USER_WIN32_THUNK_VA, user_rsp, kstack, self.cr3_phys) };
 
         unsafe {
             let _ = skyhawk_wrmsr_safe(MSR_IA32_GS_BASE, saved_gs_base);
@@ -192,7 +191,11 @@ fn read_u64(buf: &[u8], off: usize) -> Result<u64, PeLoadError> {
 
 fn write_frames(frames: &[u64], rva: usize, src: &[u8]) -> Result<(), PeLoadError> {
     let total_size = frames.len() * PAGE_SIZE;
-    if rva.checked_add(src.len()).ok_or(PeLoadError::BufferTooSmall)? > total_size {
+    if rva
+        .checked_add(src.len())
+        .ok_or(PeLoadError::BufferTooSmall)?
+        > total_size
+    {
         return Err(PeLoadError::BufferTooSmall);
     }
 
@@ -215,7 +218,11 @@ fn write_frames(frames: &[u64], rva: usize, src: &[u8]) -> Result<(), PeLoadErro
 
 fn read_frames(frames: &[u64], rva: usize, dst: &mut [u8]) -> Result<(), PeLoadError> {
     let total_size = frames.len() * PAGE_SIZE;
-    if rva.checked_add(dst.len()).ok_or(PeLoadError::BufferTooSmall)? > total_size {
+    if rva
+        .checked_add(dst.len())
+        .ok_or(PeLoadError::BufferTooSmall)?
+        > total_size
+    {
         return Err(PeLoadError::BufferTooSmall);
     }
 
@@ -356,7 +363,10 @@ pub fn load_pe32_plus_ring3(raw_pe: &[u8], load_base: u64) -> Result<LoadedPeIma
             return Ok((0, 0));
         }
         let off = data_dir_off + index * 8;
-        Ok((read_u32(raw_pe, off)? as usize, read_u32(raw_pe, off + 4)? as usize))
+        Ok((
+            read_u32(raw_pe, off)? as usize,
+            read_u32(raw_pe, off + 4)? as usize,
+        ))
     };
     let (import_rva, import_size) = read_data_dir(DIR_IMPORT)?;
     let (reloc_rva, reloc_size) = read_data_dir(DIR_BASERELOC)?;
@@ -406,8 +416,12 @@ pub fn load_pe32_plus_ring3(raw_pe: &[u8], load_base: u64) -> Result<LoadedPeIma
                 raw_size
             };
             if copy_len > 0 {
-                let src_end = raw_ptr.checked_add(copy_len).ok_or(PeLoadError::InvalidSectionTable)?;
-                let src = raw_pe.get(raw_ptr..src_end).ok_or(PeLoadError::InvalidSectionTable)?;
+                let src_end = raw_ptr
+                    .checked_add(copy_len)
+                    .ok_or(PeLoadError::InvalidSectionTable)?;
+                let src = raw_pe
+                    .get(raw_ptr..src_end)
+                    .ok_or(PeLoadError::InvalidSectionTable)?;
                 if let Err(e) = write_frames(&frames, virtual_addr, src) {
                     free_all(&mut frames);
                     return Err(e);
@@ -473,7 +487,11 @@ pub fn load_pe32_plus_ring3(raw_pe: &[u8], load_base: u64) -> Result<LoadedPeIma
     let entry_point = load_base.wrapping_add(entry_rva);
     let entry_stub = emit_entry_trampoline(entry_point);
     unsafe {
-        ptr::copy_nonoverlapping(entry_stub.as_ptr(), phys_to_virt(thunk_phys), entry_stub.len());
+        ptr::copy_nonoverlapping(
+            entry_stub.as_ptr(),
+            phys_to_virt(thunk_phys),
+            entry_stub.len(),
+        );
     }
 
     let mut imports_resolved = 0usize;
@@ -488,7 +506,8 @@ pub fn load_pe32_plus_ring3(raw_pe: &[u8], load_base: u64) -> Result<LoadedPeIma
                 break;
             }
             let dll_bytes = read_frame_cstr(&frames, name_rva)?;
-            let dll_name = core::str::from_utf8(&dll_bytes).map_err(|_| PeLoadError::UnresolvedImport)?;
+            let dll_name =
+                core::str::from_utf8(&dll_bytes).map_err(|_| PeLoadError::UnresolvedImport)?;
             let lookup_base = if ilt_rva != 0 { ilt_rva } else { iat_rva };
             let mut thunk_idx = 0usize;
             loop {
@@ -716,7 +735,7 @@ pub fn build_selftest_pe32plus() -> (Vec<u8>, usize) {
     put_u32(&mut img, 0x80, PE_SIGNATURE);
     let coff = 0x84;
     put_u16(&mut img, coff + 0, MACHINE_AMD64);
-    put_u16(&mut img, coff + 2, 3);     // NumberOfSections
+    put_u16(&mut img, coff + 2, 3); // NumberOfSections
     put_u16(&mut img, coff + 16, 0xF0); // SizeOfOptionalHeader (240 bytes)
     put_u16(&mut img, coff + 18, 0x22); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
 
@@ -729,8 +748,8 @@ pub fn build_selftest_pe32plus() -> (Vec<u8>, usize) {
     put_u32(&mut img, opt + 36, 0x0200); // FileAlignment
     put_u32(&mut img, opt + 56, 0x4000); // SizeOfImage
     put_u32(&mut img, opt + 60, 0x0200); // SizeOfHeaders
-    put_u16(&mut img, opt + 68, 3);      // IMAGE_SUBSYSTEM_WINDOWS_CUI
-    put_u32(&mut img, opt + 108, 16);    // NumberOfRvaAndSizes
+    put_u16(&mut img, opt + 68, 3); // IMAGE_SUBSYSTEM_WINDOWS_CUI
+    put_u32(&mut img, opt + 108, 16); // NumberOfRvaAndSizes
 
     // Data Directory [1]: Import Table
     put_u32(&mut img, opt + 112 + DIR_IMPORT * 8, IMPORT_DESC_RVA);

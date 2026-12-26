@@ -125,7 +125,10 @@ pub fn list() -> Vec<(String, usize)> {
 
 /// Look up a file by name (case-insensitive fallback for `.exe` convenience).
 pub fn read(name: &str) -> Option<&'static [u8]> {
-    let clean = name.trim().trim_start_matches('/').trim_start_matches("initrd/");
+    let clean = name
+        .trim()
+        .trim_start_matches('/')
+        .trim_start_matches("initrd/");
     let guard = VFS_FILES.lock();
     if let Some(exact) = guard.iter().find(|f| f.name == clean) {
         return Some(exact.data);

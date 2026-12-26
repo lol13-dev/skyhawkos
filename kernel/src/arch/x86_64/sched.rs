@@ -319,12 +319,20 @@ pub fn on_apic_timer_tick(frame: &InterruptFrame) {
                 let nt = sched.tasks[next].as_mut().unwrap();
                 nt.state = TaskState::Running;
                 nt.switches += 1;
-                let ptr = if fpu_on { nt.fpu.as_ptr() } else { core::ptr::null() };
+                let ptr = if fpu_on {
+                    nt.fpu.as_ptr()
+                } else {
+                    core::ptr::null()
+                };
                 (nt.saved_rsp, ptr)
             };
             let (old_rsp_ptr, old_fpu_ptr) = {
                 let ct = sched.tasks[cur].as_mut().unwrap();
-                let ptr = if fpu_on { ct.fpu.as_mut_ptr() } else { core::ptr::null_mut() };
+                let ptr = if fpu_on {
+                    ct.fpu.as_mut_ptr()
+                } else {
+                    core::ptr::null_mut()
+                };
                 (&mut ct.saved_rsp as *mut u64, ptr)
             };
             Some((old_rsp_ptr, new_rsp, old_fpu_ptr, new_fpu_ptr))

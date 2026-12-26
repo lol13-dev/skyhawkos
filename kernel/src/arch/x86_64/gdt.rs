@@ -60,8 +60,7 @@ impl<T> SyncCell<T> {
 
 static DOUBLE_FAULT_STACK: SyncCell<[u8; DOUBLE_FAULT_STACK_SIZE]> =
     SyncCell::new([0; DOUBLE_FAULT_STACK_SIZE]);
-static RING0_STACK: SyncCell<[u8; RING0_STACK_SIZE]> =
-    SyncCell::new([0; RING0_STACK_SIZE]);
+static RING0_STACK: SyncCell<[u8; RING0_STACK_SIZE]> = SyncCell::new([0; RING0_STACK_SIZE]);
 static TSS: SyncCell<TaskStateSegment> = SyncCell::new(TaskStateSegment::new());
 static GDT: SyncCell<[u64; 7]> = SyncCell::new([0; 7]);
 
@@ -86,8 +85,7 @@ pub fn init() {
 
         let tss = &mut *TSS.get();
         tss.ist[(DOUBLE_FAULT_IST_INDEX - 1) as usize] = df_stack_top;
-        let r0_stack_top =
-            (RING0_STACK.get() as u64).wrapping_add(RING0_STACK_SIZE as u64);
+        let r0_stack_top = (RING0_STACK.get() as u64).wrapping_add(RING0_STACK_SIZE as u64);
         tss.rsp[0] = r0_stack_top;
 
         let tss_base = TSS.get() as u64;
@@ -100,8 +98,8 @@ pub fn init() {
         gdt[2] = 0x00CF_9200_0000_FFFF; // 0x10: Kernel Data (RW, DPL 0)
         gdt[3] = 0x00CF_F200_0000_FFFF; // 0x18: User Data   (RW, DPL 3)
         gdt[4] = 0x00AF_FA00_0000_FFFF; // 0x20: User Code   (64-bit, RX, DPL 3)
-        gdt[5] = tss_lo;                // 0x28: 64-bit TSS  (low 8 bytes)
-        gdt[6] = tss_hi;                // 0x30: 64-bit TSS  (high 8 bytes)
+        gdt[5] = tss_lo; // 0x28: 64-bit TSS  (low 8 bytes)
+        gdt[6] = tss_hi; // 0x30: 64-bit TSS  (high 8 bytes)
 
         let gdtr = DescriptorTablePtr {
             limit: (size_of::<[u64; 7]>() - 1) as u16,

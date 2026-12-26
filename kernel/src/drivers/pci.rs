@@ -17,7 +17,6 @@ pub struct PciDevice {
     pub prog_if: u8,
     pub header_type: u8,
     pub irq_line: u8,
-    pub bar0: u32,
     pub bar5: u32,
 }
 
@@ -43,10 +42,6 @@ impl PciDevice {
         (self.bar5 & 0xFFFF_F000) as u64
     }
 
-    #[inline]
-    pub const fn bar0_phys(&self) -> u64 {
-        (self.bar0 & 0xFFFF_FFF0) as u64
-    }
 }
 
 static PCI_DEVICES: Mutex<Vec<PciDevice>> = Mutex::new(Vec::new());
@@ -188,10 +183,10 @@ fn scan_bus(bus: u8, visited: &mut [bool; 256], out: &mut Vec<PciDevice>) {
             let header_type = read_u8(bus, dev, func, 0x0E) & 0x7F;
             let irq_line = read_u8(bus, dev, func, 0x3C);
 
-            let (bar0, bar5) = if header_type == 0 {
-                (read_u32(bus, dev, func, 0x10), read_u32(bus, dev, func, 0x24))
+            let bar5 = if header_type == 0 {
+                read_u32(bus, dev, func, 0x24)
             } else {
-                (0, 0)
+                0
             };
 
             out.push(PciDevice {
@@ -205,7 +200,6 @@ fn scan_bus(bus: u8, visited: &mut [bool; 256], out: &mut Vec<PciDevice>) {
                 prog_if,
                 header_type,
                 irq_line,
-                bar0,
                 bar5,
             });
 
@@ -270,13 +264,13 @@ pub fn init() -> usize {
     }
     if let Some(nvme) = find_nvme() {
         crate::serial_println!(
-            "[PCI ] NVMe storage controller detected: {:02X}:{:02X}.{} ({:04X}:{:04X}) BAR0=0x{:08X} IRQ={}",
+            "[PCI ] NVMe storage controller detected: {:02X}:{:02X}.{} ({:04X}:{:04X}) BAR0=0x{:012X} IRQ={}",
             nvme.bus,
             nvme.device,
             nvme.function,
             nvme.vendor_id,
             nvme.device_id,
-            nvme.bar0_phys(),
+            read_bar_mmio_64(&nvme, 0),
             nvme.irq_line
         );
     }

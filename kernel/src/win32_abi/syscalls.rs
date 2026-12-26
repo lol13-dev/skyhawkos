@@ -105,7 +105,11 @@ pub fn reset_process_valloc() {
 }
 
 pub fn set_live_console(ctx: *mut (), print_fn: fn(*mut (), &str), bs_fn: fn(*mut ())) {
-    *LIVE_CONSOLE.lock() = Some(LiveConsole { ctx, print_fn, bs_fn });
+    *LIVE_CONSOLE.lock() = Some(LiveConsole {
+        ctx,
+        print_fn,
+        bs_fn,
+    });
 }
 
 pub fn clear_live_console() {
@@ -367,7 +371,10 @@ pub fn syscall_virtual_alloc(
     let total_bytes = (pages * PAGE_SIZE) as u64;
     let base = NEXT_USER_VALLOC.fetch_add(total_bytes, Ordering::SeqCst);
 
-    if base.checked_add(total_bytes).map_or(true, |end| end > USER_VALLOC_LIMIT) {
+    if base
+        .checked_add(total_bytes)
+        .map_or(true, |end| end > USER_VALLOC_LIMIT)
+    {
         LAST_ERROR.store(8, Ordering::Relaxed);
         return 0;
     }
@@ -484,10 +491,8 @@ pub fn syscall_heap_alloc(heap: u64, flags: u32, size: usize) -> u64 {
                 }
             };
 
-            let rw_user = PageFlags::PRESENT
-                | PageFlags::USER
-                | PageFlags::WRITABLE
-                | PageFlags::NO_EXECUTE;
+            let rw_user =
+                PageFlags::PRESENT | PageFlags::USER | PageFlags::WRITABLE | PageFlags::NO_EXECUTE;
             let mut cur_mapped = h.mapped_end;
             let newly_mapped_start = cur_mapped;
             let mut map_failed = false;

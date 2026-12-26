@@ -3,7 +3,9 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 use spin::Mutex;
 
-use crate::arch::x86_64::memory::{alloc_zeroed_frame, map_page, phys_to_virt, PageFlags, PAGE_SIZE};
+use crate::arch::x86_64::memory::{
+    alloc_zeroed_frame, map_page, phys_to_virt, PageFlags, PAGE_SIZE,
+};
 use crate::drivers::keyboard::{self, KeyEvent};
 use crate::drivers::mouse;
 use crate::drivers::pci;
@@ -274,7 +276,12 @@ impl XhciController {
         }
     }
 
-    fn send_command(&mut self, param: u64, status: u32, control: u32) -> Result<(u8, u8), &'static str> {
+    fn send_command(
+        &mut self,
+        param: u64,
+        status: u32,
+        control: u32,
+    ) -> Result<(u8, u8), &'static str> {
         let cmd_phys = self.cmd_ring.push(param, status, control);
         self.ring_doorbell(0, 0);
 
@@ -365,8 +372,11 @@ impl XhciController {
             let d = &mut self.hid_devices[dev_idx];
             // Normal TRB: IOC=1 (bit 5) | ISP=1 (bit 2)
             let len = (d.max_packet as u32).min(64).max(8);
-            d.intr_ring
-                .push(d.report_buf_phys, len, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+            d.intr_ring.push(
+                d.report_buf_phys,
+                len,
+                (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
+            );
             (d.slot_id, d.ep_dci, d.report_buf_phys, len)
         };
         let _ = (buf_phys, max_pkt);
@@ -500,7 +510,16 @@ impl XhciController {
             return;
         }
         if self
-            .control_transfer(slot_id, &mut ep0_ring, 0x80, 0x06, 0x0200, 0, total_len, true)
+            .control_transfer(
+                slot_id,
+                &mut ep0_ring,
+                0x80,
+                0x06,
+                0x0200,
+                0,
+                total_len,
+                true,
+            )
             .is_err()
         {
             return;
@@ -750,7 +769,7 @@ fn handle_boot_mouse(report: &[u8; 8]) {
 
 fn handle_boot_keyboard(dev: &mut HidDevice, report: &[u8; 8]) {
     let mods = report[0];
-    let shift = (mods & 0x22) != 0;      // LShift (bit 1) | RShift (bit 5)
+    let shift = (mods & 0x22) != 0; // LShift (bit 1) | RShift (bit 5)
     let ctrl_or_alt = (mods & 0x55) != 0; // LCtrl/LAlt/RCtrl/RAlt
 
     let cur_keys = &report[2..8];
@@ -891,7 +910,11 @@ pub fn init() -> Option<XhciStatus> {
     let needed_bytes = (cap_len + 0x800)
         .max(dboff + 0x400)
         .max(rtsoff + 0x400)
-        .max(if xecp_bytes > 0 { xecp_bytes + 0x100 } else { 0 });
+        .max(if xecp_bytes > 0 {
+            xecp_bytes + 0x100
+        } else {
+            0
+        });
     let needed_pages = ((needed_bytes + PAGE_SIZE - 1) / PAGE_SIZE).min(XHCI_MAX_MMIO_PAGES);
 
     while mapped_pages < needed_pages {

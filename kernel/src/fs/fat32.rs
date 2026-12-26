@@ -4,6 +4,35 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use crate::drivers::ahci::{self, SECTOR_SIZE};
+use crate::drivers::nvme;
+
+#[inline]
+fn block_sectors_total() -> Option<u64> {
+    if let Some(d) = ahci::info() {
+        return Some(d.sectors);
+    }
+    nvme::info()
+        .filter(|n| n.block_size == SECTOR_SIZE)
+        .map(|n| n.blocks)
+}
+
+#[inline]
+fn block_read(lba: u64, count: u16, dst: &mut [u8]) -> Result<(), &'static str> {
+    if ahci::info().is_some() {
+        ahci::read_sectors(lba, count, dst)
+    } else {
+        nvme::read_blocks(lba, count, dst)
+    }
+}
+
+#[inline]
+fn block_write(lba: u64, count: u16, src: &[u8]) -> Result<(), &'static str> {
+    if ahci::info().is_some() {
+        ahci::write_sectors(lba, count, src)
+    } else {
+        nvme::write_blocks(lba, count, src)
+    }
+}
 
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_DIRECTORY: u8 = 0x10;
@@ -47,7 +76,10 @@ fn le32(buf: &[u8], off: usize) -> u32 {
 
 fn valid_short_char(b: u8) -> bool {
     b.is_ascii_alphanumeric()
-        || matches!(b, b'_' | b'-' | b'$' | b'~' | b'!' | b'#' | b'%' | b'&' | b'(' | b')' | b'@' | b'^')
+        || matches!(
+            b,
+            b'_' | b'-' | b'$' | b'~' | b'!' | b'#' | b'%' | b'&' | b'(' | b')' | b'@' | b'^'
+        )
 }
 
 fn to_short_name(input: &str) -> Result<[u8; 11], &'static str> {
@@ -114,7 +146,7 @@ impl Fat32Volume {
         let entry_off = (byte_off % SECTOR_SIZE as u64) as usize;
         let lba = self.part_lba + self.reserved_sectors as u64 + fat_sector;
         let mut sec = [0u8; SECTOR_SIZE];
-        ahci::read_sectors(lba, 1, &mut sec)?;
+        block_read(lba, 1, &mut sec)?;
         Ok(le32(&sec, entry_off) & FAT_MASK)
     }
 
@@ -128,11 +160,11 @@ impl Fat32Volume {
                 + fat as u64 * self.fat_size_sectors as u64
                 + fat_sector;
             let mut sec = [0u8; SECTOR_SIZE];
-            ahci::read_sectors(lba, 1, &mut sec)?;
+            block_read(lba, 1, &mut sec)?;
             let old = le32(&sec, entry_off);
             let updated = (old & 0xF000_0000) | (value & FAT_MASK);
             sec[entry_off..entry_off + 4].copy_from_slice(&updated.to_le_bytes());
-            ahci::write_sectors(lba, 1, &sec)?;
+            block_write(lba, 1, &sec)?;
         }
         Ok(())
     }
@@ -141,14 +173,22 @@ impl Fat32Volume {
         if cluster < 2 || cluster > self.max_cluster() {
             return Err("FAT32 cluster out of range");
         }
-        ahci::read_sectors(self.cluster_to_lba(cluster), self.sectors_per_cluster as u16, dst)
+        block_read(
+            self.cluster_to_lba(cluster),
+            self.sectors_per_cluster as u16,
+            dst,
+        )
     }
 
     fn write_cluster(&self, cluster: u32, src: &[u8]) -> Result<(), &'static str> {
         if cluster < 2 || cluster > self.max_cluster() {
             return Err("FAT32 cluster out of range");
         }
-        ahci::write_sectors(self.cluster_to_lba(cluster), self.sectors_per_cluster as u16, src)
+        block_write(
+            self.cluster_to_lba(cluster),
+            self.sectors_per_cluster as u16,
+            src,
+        )
     }
 
     fn alloc_cluster(&self) -> Result<u32, &'static str> {
@@ -156,7 +196,7 @@ impl Fat32Volume {
         for fat_sector in 0..self.fat_size_sectors {
             let lba = self.part_lba + self.reserved_sectors as u64 + fat_sector as u64;
             let mut sec = [0u8; SECTOR_SIZE];
-            ahci::read_sectors(lba, 1, &mut sec)?;
+            block_read(lba, 1, &mut sec)?;
             for idx in 0..SECTOR_SIZE / 4 {
                 let cluster = fat_sector * 128 + idx as u32;
                 if cluster < 2 {
@@ -196,14 +236,12 @@ impl Fat32Volume {
         for fat_sector in 0..self.fat_size_sectors {
             let lba = self.part_lba + self.reserved_sectors as u64 + fat_sector as u64;
             let mut sec = [0u8; SECTOR_SIZE];
-            if ahci::read_sectors(lba, 1, &mut sec).is_err() {
+            if block_read(lba, 1, &mut sec).is_err() {
                 break;
             }
             for idx in 0..SECTOR_SIZE / 4 {
                 let cluster = fat_sector * 128 + idx as u32;
-                if cluster >= 2 && cluster <= max_cluster
-                    && le32(&sec, idx * 4) & FAT_MASK == 0
-                {
+                if cluster >= 2 && cluster <= max_cluster && le32(&sec, idx * 4) & FAT_MASK == 0 {
                     free += 1;
                 }
             }
@@ -250,7 +288,10 @@ impl Fat32Volume {
         Ok(out)
     }
 
-    fn find_root_entry(&self, target: &[u8; 11]) -> Result<Option<(u32, usize, u32, usize)>, &'static str> {
+    fn find_root_entry(
+        &self,
+        target: &[u8; 11],
+    ) -> Result<Option<(u32, usize, u32, usize)>, &'static str> {
         let mut buf = vec![0u8; self.cluster_bytes()];
         for cluster in self.root_clusters()? {
             self.read_cluster(cluster, &mut buf)?;
@@ -412,9 +453,16 @@ fn parse_bpb(sec: &[u8; SECTOR_SIZE], part_lba: u64) -> Option<Fat32Volume> {
     let total = le32(sec, 32);
     let fat32_size = le32(sec, 36);
     let root = le32(sec, 44);
-    if bps != 512 || spc == 0 || !spc.is_power_of_two() || spc > 64
-        || reserved == 0 || fats == 0 || fats > 2 || fat16 != 0
-        || fat32_size == 0 || root < 2
+    if bps != 512
+        || spc == 0
+        || !spc.is_power_of_two()
+        || spc > 64
+        || reserved == 0
+        || fats == 0
+        || fats > 2
+        || fat16 != 0
+        || fat32_size == 0
+        || root < 2
     {
         return None;
     }
@@ -429,8 +477,14 @@ fn parse_bpb(sec: &[u8; SECTOR_SIZE], part_lba: u64) -> Option<Fat32Volume> {
     if total_clusters < 16 {
         return None;
     }
-    let raw_label = core::str::from_utf8(&sec[71..82]).unwrap_or("NO NAME").trim();
-    let label = if raw_label.is_empty() { String::from("NO NAME") } else { String::from(raw_label) };
+    let raw_label = core::str::from_utf8(&sec[71..82])
+        .unwrap_or("NO NAME")
+        .trim();
+    let label = if raw_label.is_empty() {
+        String::from("NO NAME")
+    } else {
+        String::from(raw_label)
+    };
     Some(Fat32Volume {
         part_lba,
         sectors_per_cluster: spc,
@@ -446,7 +500,7 @@ fn parse_bpb(sec: &[u8; SECTOR_SIZE], part_lba: u64) -> Option<Fat32Volume> {
 
 fn detect() -> Option<Fat32Volume> {
     let mut sec = [0u8; SECTOR_SIZE];
-    ahci::read_sectors(0, 1, &mut sec).ok()?;
+    block_read(0, 1, &mut sec).ok()?;
     if let Some(vol) = parse_bpb(&sec, 0) {
         return Some(vol);
     }
@@ -457,7 +511,7 @@ fn detect() -> Option<Fat32Volume> {
             let lba = le32(&sec, off + 8) as u64;
             if (ptype == 0x0B || ptype == 0x0C) && lba > 0 {
                 let mut vbr = [0u8; SECTOR_SIZE];
-                if ahci::read_sectors(lba, 1, &mut vbr).is_ok() {
+                if block_read(lba, 1, &mut vbr).is_ok() {
                     if let Some(vol) = parse_bpb(&vbr, lba) {
                         return Some(vol);
                     }
@@ -469,11 +523,11 @@ fn detect() -> Option<Fat32Volume> {
 }
 
 pub fn format() -> Result<Fat32Info, &'static str> {
-    let drive = ahci::info().ok_or("No AHCI SATA disk attached")?;
-    if drive.sectors < 2048 {
-        return Err("SATA disk too small for FAT32");
+    let total_drive_sectors = block_sectors_total().ok_or("No 512B AHCI/NVMe disk attached")?;
+    if total_drive_sectors < 2048 {
+        return Err("Storage disk too small for FAT32");
     }
-    let total_sectors = drive.sectors.min(u32::MAX as u64) as u32;
+    let total_sectors = total_drive_sectors.min(u32::MAX as u64) as u32;
     let spc = 8u32;
     let reserved = 32u32;
     let fats = 2u32;
@@ -485,19 +539,19 @@ pub fn format() -> Result<Fat32Info, &'static str> {
     bpb[3..11].copy_from_slice(b"SKYHAWK ");
     bpb[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes()); // 2 bytes (u16)
     bpb[13] = spc as u8;
-    bpb[14..16].copy_from_slice(&(reserved as u16).to_le_bytes());    // 2 bytes (u16)
+    bpb[14..16].copy_from_slice(&(reserved as u16).to_le_bytes()); // 2 bytes (u16)
     bpb[16] = fats as u8;
     bpb[21] = 0xF8; // Fixed disk
-    bpb[24..26].copy_from_slice(&63u16.to_le_bytes());                // 2 bytes (u16)
-    bpb[26..28].copy_from_slice(&255u16.to_le_bytes());               // 2 bytes (u16)
-    bpb[32..36].copy_from_slice(&total_sectors.to_le_bytes());        // 4 bytes (u32)
-    bpb[36..40].copy_from_slice(&fat_size.to_le_bytes());             // 4 bytes (u32)
-    bpb[44..48].copy_from_slice(&2u32.to_le_bytes());                 // 4 bytes (u32)
-    bpb[48..50].copy_from_slice(&1u16.to_le_bytes());                 // 2 bytes (u16)
-    bpb[50..52].copy_from_slice(&6u16.to_le_bytes());                 // 2 bytes (u16)
+    bpb[24..26].copy_from_slice(&63u16.to_le_bytes()); // 2 bytes (u16)
+    bpb[26..28].copy_from_slice(&255u16.to_le_bytes()); // 2 bytes (u16)
+    bpb[32..36].copy_from_slice(&total_sectors.to_le_bytes()); // 4 bytes (u32)
+    bpb[36..40].copy_from_slice(&fat_size.to_le_bytes()); // 4 bytes (u32)
+    bpb[44..48].copy_from_slice(&2u32.to_le_bytes()); // 4 bytes (u32)
+    bpb[48..50].copy_from_slice(&1u16.to_le_bytes()); // 2 bytes (u16)
+    bpb[50..52].copy_from_slice(&6u16.to_le_bytes()); // 2 bytes (u16)
     bpb[64] = 0x80;
     bpb[66] = 0x29;
-    bpb[67..71].copy_from_slice(&0x534B_4857u32.to_le_bytes());       // 4 bytes (u32)
+    bpb[67..71].copy_from_slice(&0x534B_4857u32.to_le_bytes()); // 4 bytes (u32)
     bpb[71..82].copy_from_slice(b"SKYHAWKOS  ");
     bpb[82..90].copy_from_slice(b"FAT32   ");
     bpb[510] = 0x55;
@@ -505,19 +559,15 @@ pub fn format() -> Result<Fat32Info, &'static str> {
 
     let zeros = [0u8; SECTOR_SIZE];
     for sector in 0..reserved as u64 {
-        ahci::write_sectors(sector, 1, &zeros)?;
+        block_write(sector, 1, &zeros)?;
     }
-    ahci::write_sectors(0, 1, &bpb)?;
-    ahci::write_sectors(6, 1, &bpb)?;
+    block_write(0, 1, &bpb)?;
+    block_write(6, 1, &bpb)?;
 
     let mut offset = 0u64;
     let fat_total = fats as u64 * fat_size as u64;
     while offset < fat_total {
-        ahci::write_sectors(
-            reserved as u64 + offset,
-            1,
-            &zeros,
-        )?;
+        block_write(reserved as u64 + offset, 1, &zeros)?;
         offset += 1;
     }
 
@@ -527,14 +577,14 @@ pub fn format() -> Result<Fat32Info, &'static str> {
     fat[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
     for f in 0..fats {
         let start = reserved as u64 + f as u64 * fat_size as u64;
-        ahci::write_sectors(start, 1, &fat)?;
+        block_write(start, 1, &fat)?;
     }
 
     let data_start = reserved as u64 + fats as u64 * fat_size as u64;
     let mut root = vec![0u8; spc as usize * SECTOR_SIZE];
     root[0..11].copy_from_slice(b"SKYHAWKOS  ");
     root[11] = ATTR_VOLUME_ID;
-    ahci::write_sectors(data_start, spc as u16, &root)?;
+    block_write(data_start, spc as u16, &root)?;
 
     let vol = parse_bpb(&bpb, 0).ok_or("Formatted FAT32 BPB verification failed")?;
     let _ = vol.write_file(
@@ -547,14 +597,18 @@ pub fn format() -> Result<Fat32Info, &'static str> {
 }
 
 pub fn init() -> Option<Fat32Info> {
-    if ahci::info().is_none() {
+    if block_sectors_total().is_none() {
         return None;
     }
     if let Some(vol) = detect() {
         let info = vol.info();
         crate::serial_println!(
             "[FAT32] Mounted /disk '{}' (LBA={}, {}B clusters, {}/{} free clusters)",
-            info.label, info.part_lba, info.cluster_bytes, info.free_clusters, info.total_clusters
+            info.label,
+            info.part_lba,
+            info.cluster_bytes,
+            info.free_clusters,
+            info.total_clusters
         );
         if let Ok(files) = vol.list_root() {
             for (name, len) in files {
@@ -586,22 +640,32 @@ pub fn info() -> Option<Fat32Info> {
 }
 
 pub fn list() -> Vec<(String, usize)> {
-    FAT32.lock().as_ref()
+    FAT32
+        .lock()
+        .as_ref()
         .and_then(|v| v.list_root().ok())
         .unwrap_or_default()
 }
 
 pub fn read(name: &str) -> Option<Vec<u8>> {
-    FAT32.lock().as_ref()
+    FAT32
+        .lock()
+        .as_ref()
         .and_then(|v| v.read_file(name).ok().flatten())
 }
 
 pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let guard = FAT32.lock();
-    guard.as_ref().ok_or("No FAT32 volume mounted at /disk")?.write_file(name, data)
+    guard
+        .as_ref()
+        .ok_or("No FAT32 volume mounted at /disk")?
+        .write_file(name, data)
 }
 
 pub fn delete(name: &str) -> Result<(), &'static str> {
     let guard = FAT32.lock();
-    guard.as_ref().ok_or("No FAT32 volume mounted at /disk")?.delete_file(name)
+    guard
+        .as_ref()
+        .ok_or("No FAT32 volume mounted at /disk")?
+        .delete_file(name)
 }

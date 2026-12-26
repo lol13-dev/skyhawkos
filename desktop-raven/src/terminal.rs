@@ -162,7 +162,7 @@ impl RavenTerminal {
         const COMMANDS: &[&str] = &[
             "help", "ls", "cat ", "write ", "cp ", "rm ", "run ", "ps", "cpu", "mem", "prexure ",
             "sec", "preempt", "ring3", "exe", "uptime", "ver", "mouse", "usb", "lspci", "acpi",
-            "hwprobe", "smc", "hwlog", "disk", "clear",
+            "hwprobe", "smc", "hwlog", "disk", "nvme", "clear",
         ];
         if self.input.is_empty() {
             return;

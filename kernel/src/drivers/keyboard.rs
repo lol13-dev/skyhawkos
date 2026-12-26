@@ -52,9 +52,7 @@ pub fn init() -> bool {
 
         let st = status_port.read();
         if st == 0xFF {
-            crate::serial_println!(
-                "[KBD ] Legacy i8042 PS/2 controller not present (0x64=0xFF)"
-            );
+            crate::serial_println!("[KBD ] Legacy i8042 PS/2 controller not present (0x64=0xFF)");
             return false;
         }
 
@@ -215,59 +213,341 @@ fn decode_us_qwerty(sc: u8, shift: bool, caps: bool) -> Option<char> {
     let alpha_upper = shift ^ caps;
     let c = match sc {
         // Number row
-        0x29 => if shift { '~' } else { '`' },
-        0x02 => if shift { '!' } else { '1' },
-        0x03 => if shift { '@' } else { '2' },
-        0x04 => if shift { '#' } else { '3' },
-        0x05 => if shift { '$' } else { '4' },
-        0x06 => if shift { '%' } else { '5' },
-        0x07 => if shift { '^' } else { '6' },
-        0x08 => if shift { '&' } else { '7' },
-        0x09 => if shift { '*' } else { '8' },
-        0x0A => if shift { '(' } else { '9' },
-        0x0B => if shift { ')' } else { '0' },
-        0x0C => if shift { '_' } else { '-' },
-        0x0D => if shift { '+' } else { '=' },
+        0x29 => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
+        0x02 => {
+            if shift {
+                '!'
+            } else {
+                '1'
+            }
+        }
+        0x03 => {
+            if shift {
+                '@'
+            } else {
+                '2'
+            }
+        }
+        0x04 => {
+            if shift {
+                '#'
+            } else {
+                '3'
+            }
+        }
+        0x05 => {
+            if shift {
+                '$'
+            } else {
+                '4'
+            }
+        }
+        0x06 => {
+            if shift {
+                '%'
+            } else {
+                '5'
+            }
+        }
+        0x07 => {
+            if shift {
+                '^'
+            } else {
+                '6'
+            }
+        }
+        0x08 => {
+            if shift {
+                '&'
+            } else {
+                '7'
+            }
+        }
+        0x09 => {
+            if shift {
+                '*'
+            } else {
+                '8'
+            }
+        }
+        0x0A => {
+            if shift {
+                '('
+            } else {
+                '9'
+            }
+        }
+        0x0B => {
+            if shift {
+                ')'
+            } else {
+                '0'
+            }
+        }
+        0x0C => {
+            if shift {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        0x0D => {
+            if shift {
+                '+'
+            } else {
+                '='
+            }
+        }
 
         // Top letter row
-        0x10 => if alpha_upper { 'Q' } else { 'q' },
-        0x11 => if alpha_upper { 'W' } else { 'w' },
-        0x12 => if alpha_upper { 'E' } else { 'e' },
-        0x13 => if alpha_upper { 'R' } else { 'r' },
-        0x14 => if alpha_upper { 'T' } else { 't' },
-        0x15 => if alpha_upper { 'Y' } else { 'y' },
-        0x16 => if alpha_upper { 'U' } else { 'u' },
-        0x17 => if alpha_upper { 'I' } else { 'i' },
-        0x18 => if alpha_upper { 'O' } else { 'o' },
-        0x19 => if alpha_upper { 'P' } else { 'p' },
-        0x1A => if shift { '{' } else { '[' },
-        0x1B => if shift { '}' } else { ']' },
-        0x2B => if shift { '|' } else { '\\' },
+        0x10 => {
+            if alpha_upper {
+                'Q'
+            } else {
+                'q'
+            }
+        }
+        0x11 => {
+            if alpha_upper {
+                'W'
+            } else {
+                'w'
+            }
+        }
+        0x12 => {
+            if alpha_upper {
+                'E'
+            } else {
+                'e'
+            }
+        }
+        0x13 => {
+            if alpha_upper {
+                'R'
+            } else {
+                'r'
+            }
+        }
+        0x14 => {
+            if alpha_upper {
+                'T'
+            } else {
+                't'
+            }
+        }
+        0x15 => {
+            if alpha_upper {
+                'Y'
+            } else {
+                'y'
+            }
+        }
+        0x16 => {
+            if alpha_upper {
+                'U'
+            } else {
+                'u'
+            }
+        }
+        0x17 => {
+            if alpha_upper {
+                'I'
+            } else {
+                'i'
+            }
+        }
+        0x18 => {
+            if alpha_upper {
+                'O'
+            } else {
+                'o'
+            }
+        }
+        0x19 => {
+            if alpha_upper {
+                'P'
+            } else {
+                'p'
+            }
+        }
+        0x1A => {
+            if shift {
+                '{'
+            } else {
+                '['
+            }
+        }
+        0x1B => {
+            if shift {
+                '}'
+            } else {
+                ']'
+            }
+        }
+        0x2B => {
+            if shift {
+                '|'
+            } else {
+                '\\'
+            }
+        }
 
         // Home row
-        0x1E => if alpha_upper { 'A' } else { 'a' },
-        0x1F => if alpha_upper { 'S' } else { 's' },
-        0x20 => if alpha_upper { 'D' } else { 'd' },
-        0x21 => if alpha_upper { 'F' } else { 'f' },
-        0x22 => if alpha_upper { 'G' } else { 'g' },
-        0x23 => if alpha_upper { 'H' } else { 'h' },
-        0x24 => if alpha_upper { 'J' } else { 'j' },
-        0x25 => if alpha_upper { 'K' } else { 'k' },
-        0x26 => if alpha_upper { 'L' } else { 'l' },
-        0x27 => if shift { ':' } else { ';' },
-        0x28 => if shift { '"' } else { '\'' },
+        0x1E => {
+            if alpha_upper {
+                'A'
+            } else {
+                'a'
+            }
+        }
+        0x1F => {
+            if alpha_upper {
+                'S'
+            } else {
+                's'
+            }
+        }
+        0x20 => {
+            if alpha_upper {
+                'D'
+            } else {
+                'd'
+            }
+        }
+        0x21 => {
+            if alpha_upper {
+                'F'
+            } else {
+                'f'
+            }
+        }
+        0x22 => {
+            if alpha_upper {
+                'G'
+            } else {
+                'g'
+            }
+        }
+        0x23 => {
+            if alpha_upper {
+                'H'
+            } else {
+                'h'
+            }
+        }
+        0x24 => {
+            if alpha_upper {
+                'J'
+            } else {
+                'j'
+            }
+        }
+        0x25 => {
+            if alpha_upper {
+                'K'
+            } else {
+                'k'
+            }
+        }
+        0x26 => {
+            if alpha_upper {
+                'L'
+            } else {
+                'l'
+            }
+        }
+        0x27 => {
+            if shift {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        0x28 => {
+            if shift {
+                '"'
+            } else {
+                '\''
+            }
+        }
 
         // Bottom row
-        0x2C => if alpha_upper { 'Z' } else { 'z' },
-        0x2D => if alpha_upper { 'X' } else { 'x' },
-        0x2E => if alpha_upper { 'C' } else { 'c' },
-        0x2F => if alpha_upper { 'V' } else { 'v' },
-        0x30 => if alpha_upper { 'B' } else { 'b' },
-        0x31 => if alpha_upper { 'N' } else { 'n' },
-        0x32 => if alpha_upper { 'M' } else { 'm' },
-        0x33 => if shift { '<' } else { ',' },
-        0x34 => if shift { '>' } else { '.' },
-        0x35 => if shift { '?' } else { '/' },
+        0x2C => {
+            if alpha_upper {
+                'Z'
+            } else {
+                'z'
+            }
+        }
+        0x2D => {
+            if alpha_upper {
+                'X'
+            } else {
+                'x'
+            }
+        }
+        0x2E => {
+            if alpha_upper {
+                'C'
+            } else {
+                'c'
+            }
+        }
+        0x2F => {
+            if alpha_upper {
+                'V'
+            } else {
+                'v'
+            }
+        }
+        0x30 => {
+            if alpha_upper {
+                'B'
+            } else {
+                'b'
+            }
+        }
+        0x31 => {
+            if alpha_upper {
+                'N'
+            } else {
+                'n'
+            }
+        }
+        0x32 => {
+            if alpha_upper {
+                'M'
+            } else {
+                'm'
+            }
+        }
+        0x33 => {
+            if shift {
+                '<'
+            } else {
+                ','
+            }
+        }
+        0x34 => {
+            if shift {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        0x35 => {
+            if shift {
+                '?'
+            } else {
+                '/'
+            }
+        }
         0x39 => ' ',
         _ => return None,
     };

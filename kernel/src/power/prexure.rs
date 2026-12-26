@@ -15,7 +15,7 @@ const HYSTERESIS_HIGH_MW: u32 = 8_900;
 const HYSTERESIS_LOW_MW: u32 = 7_800;
 
 const PL1_FLOOR_MW: u32 = 3_000; // Never starve the CPU below 3.0 W sustained
-const PL1_STEP_MW: u32 = 250;    // 0.25 W closed-loop adjustment step
+const PL1_STEP_MW: u32 = 250; // 0.25 W closed-loop adjustment step
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,7 +229,9 @@ impl PrexureGovernor {
 
         let ceiling = self.profile.target_pl1_mw();
         let next_pl1 = if smc.pstr_mw > HYSTERESIS_HIGH_MW {
-            self.active_pl1_mw.saturating_sub(PL1_STEP_MW).max(PL1_FLOOR_MW)
+            self.active_pl1_mw
+                .saturating_sub(PL1_STEP_MW)
+                .max(PL1_FLOOR_MW)
         } else if smc.pstr_mw < HYSTERESIS_LOW_MW {
             (self.active_pl1_mw + PL1_STEP_MW).min(ceiling)
         } else {

@@ -331,12 +331,7 @@ fn ensure_next_table(entry: &mut u64, allow_user: bool) -> Result<u64, MapError>
 }
 
 /// Map a 4 KiB virtual page inside a specific PML4 root (`pml4_phys`).
-pub fn map_page_in(
-    pml4_phys: u64,
-    virt: u64,
-    phys: u64,
-    flags: PageFlags,
-) -> Result<(), MapError> {
+pub fn map_page_in(pml4_phys: u64, virt: u64, phys: u64, flags: PageFlags) -> Result<(), MapError> {
     if HHDM_OFFSET.load(Ordering::Acquire) == 0 {
         return Err(MapError::NotInitialized);
     }
@@ -607,8 +602,7 @@ impl Drop for AddressSpace {
             let pdpt = page_table_mut(pdpt_phys);
             for i3 in 0..512 {
                 let e3 = pdpt[i3];
-                if (e3 & PageFlags::PRESENT.bits()) == 0
-                    || (e3 & PageFlags::HUGE_PAGE.bits()) != 0
+                if (e3 & PageFlags::PRESENT.bits()) == 0 || (e3 & PageFlags::HUGE_PAGE.bits()) != 0
                 {
                     continue;
                 }

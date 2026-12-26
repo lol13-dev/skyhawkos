@@ -92,11 +92,17 @@ fn send_command(cmd: u8) -> bool {
     unsafe {
         Port::<u8>::new(SMC_CMD_PORT).write(cmd);
     }
-    wait_for_status(SMC_STATUS_AWAIT_DATA | SMC_STATUS_BUSY, SMC_STATUS_AWAIT_DATA)
+    wait_for_status(
+        SMC_STATUS_AWAIT_DATA | SMC_STATUS_BUSY,
+        SMC_STATUS_AWAIT_DATA,
+    )
 }
 
 fn send_byte(val: u8) -> bool {
-    if !wait_for_status(SMC_STATUS_AWAIT_DATA | SMC_STATUS_BUSY, SMC_STATUS_AWAIT_DATA) {
+    if !wait_for_status(
+        SMC_STATUS_AWAIT_DATA | SMC_STATUS_BUSY,
+        SMC_STATUS_AWAIT_DATA,
+    ) {
         return false;
     }
     // SAFETY: Writing SMC payload byte to port 0x300 while AWAIT_DATA is set.

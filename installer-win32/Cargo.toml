@@ -1,6 +1,6 @@
 [package]
 name = "skyhawk-setup"
-version = "0.1.0-alpha.7"
+version = "0.9.0-beta.1"
 edition = "2021"
 
 [dependencies]

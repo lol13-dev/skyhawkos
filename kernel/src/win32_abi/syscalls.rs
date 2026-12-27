@@ -36,6 +36,31 @@ pub const SYS_WIN32_VIRTUAL_FREE: u32 = 110;
 pub const SYS_WIN32_HEAP_ALLOC: u32 = 111;
 pub const SYS_WIN32_HEAP_FREE: u32 = 112;
 pub const SYS_WIN32_READ_FILE: u32 = 113;
+pub const SYS_WIN32_CREATE_FILE_A: u32 = 114;
+pub const SYS_WIN32_CLOSE_HANDLE: u32 = 115;
+pub const SYS_WIN32_GET_FILE_SIZE: u32 = 116;
+
+const HANDLE_FILE_BASE: u64 = 0x0000_0000_0000_2000;
+const MAX_OPEN_FILES: usize = 16;
+
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const CREATE_NEW: u32 = 1;
+const CREATE_ALWAYS: u32 = 2;
+const OPEN_EXISTING: u32 = 3;
+const OPEN_ALWAYS: u32 = 4;
+const TRUNCATE_EXISTING: u32 = 5;
+
+struct OpenFile {
+    handle: u64,
+    name: String,
+    writable: bool,
+    dirty: bool,
+    data: Vec<u8>,
+    pos: usize,
+}
+
+static OPEN_FILES: Mutex<Vec<OpenFile>> = Mutex::new(Vec::new());
+static NEXT_FILE_HANDLE: AtomicU64 = AtomicU64::new(HANDLE_FILE_BASE);
 
 const PAGE_READONLY: u32 = 0x02;
 const PAGE_READWRITE: u32 = 0x04;
@@ -102,6 +127,8 @@ pub fn reset_process_valloc() {
     NEXT_USER_VALLOC.store(USER_VALLOC_BASE, Ordering::Release);
     USER_VALLOC_REGIONS.lock().clear();
     USER_HEAP.lock().reset();
+    OPEN_FILES.lock().clear();
+    NEXT_FILE_HANDLE.store(HANDLE_FILE_BASE, Ordering::Release);
 }
 
 pub fn set_live_console(ctx: *mut (), print_fn: fn(*mut (), &str), bs_fn: fn(*mut ())) {
@@ -197,6 +224,55 @@ pub fn syscall_write_file(
     user_written_out: u64,
     _user_overlapped: u64,
 ) -> i32 {
+    if handle >= HANDLE_FILE_BASE {
+        if user_buf == 0 {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
+        }
+        let total = (bytes_to_write as usize).min(65_536);
+        let mut buf = alloc::vec![0u8; total];
+        if total > 0 && copy_from_user(user_buf, &mut buf).is_err() {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
+        }
+
+        let flush_payload = {
+            let mut table = OPEN_FILES.lock();
+            let Some(file) = table.iter_mut().find(|f| f.handle == handle) else {
+                LAST_ERROR.store(6, Ordering::Relaxed);
+                return 0;
+            };
+            if !file.writable {
+                LAST_ERROR.store(5, Ordering::Relaxed);
+                return 0;
+            }
+            let end = file.pos.saturating_add(total);
+            if end > file.data.len() {
+                file.data.resize(end, 0);
+            }
+            file.data[file.pos..end].copy_from_slice(&buf);
+            file.pos = end;
+            file.dirty = true;
+            (file.name.clone(), file.data.clone())
+        };
+
+        if crate::fs::fat32::write(&flush_payload.0, &flush_payload.1).is_err() {
+            LAST_ERROR.store(29, Ordering::Relaxed);
+            return 0;
+        }
+        if let Some(file) = OPEN_FILES.lock().iter_mut().find(|f| f.handle == handle) {
+            file.dirty = false;
+        }
+        if user_written_out != 0
+            && copy_to_user(user_written_out, &(total as u32).to_le_bytes()).is_err()
+        {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
+        }
+        LAST_ERROR.store(0, Ordering::Relaxed);
+        return 1;
+    }
+
     if user_buf == 0 || (handle != HANDLE_STDOUT && handle != HANDLE_STDERR) {
         LAST_ERROR.store(6, Ordering::Relaxed); // ERROR_INVALID_HANDLE
         return 0;
@@ -263,6 +339,39 @@ pub fn syscall_read_file(
     user_read_out: u64,
     _user_overlapped: u64,
 ) -> i32 {
+    if handle >= HANDLE_FILE_BASE {
+        if user_buf == 0 {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
+        }
+        let max_req = (bytes_to_read as usize).min(65_536);
+        let chunk = {
+            let mut table = OPEN_FILES.lock();
+            let Some(file) = table.iter_mut().find(|f| f.handle == handle) else {
+                LAST_ERROR.store(6, Ordering::Relaxed);
+                return 0;
+            };
+            let avail = file.data.len().saturating_sub(file.pos);
+            let n = max_req.min(avail);
+            let slice = file.data[file.pos..file.pos + n].to_vec();
+            file.pos += n;
+            slice
+        };
+
+        if !chunk.is_empty() && copy_to_user(user_buf, &chunk).is_err() {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
+        }
+        if user_read_out != 0
+            && copy_to_user(user_read_out, &(chunk.len() as u32).to_le_bytes()).is_err()
+        {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return 0;
+        }
+        LAST_ERROR.store(0, Ordering::Relaxed);
+        return 1;
+    }
+
     if user_buf == 0 || handle != HANDLE_STDIN {
         LAST_ERROR.store(6, Ordering::Relaxed);
         return 0;
@@ -576,6 +685,200 @@ pub fn syscall_heap_free(heap: u64, _flags: u32, ptr: u64) -> i32 {
     1
 }
 
+fn read_user_cstr(user_ptr: u64, max_len: usize) -> Option<String> {
+    if user_ptr == 0 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut one = [0u8; 1];
+    for i in 0..max_len {
+        let va = user_ptr.checked_add(i as u64)?;
+        if copy_from_user(va, &mut one).is_err() {
+            return None;
+        }
+        if one[0] == 0 {
+            return core::str::from_utf8(&bytes).ok().map(String::from);
+        }
+        bytes.push(one[0]);
+    }
+    None
+}
+
+fn normalize_win32_path(raw: &str) -> String {
+    let mut s = raw.trim();
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        s = &s[2..];
+    }
+    s = s.trim_start_matches(|c| c == '\\' || c == '/');
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        out.push(if ch == '\\' { '/' } else { ch });
+    }
+    out
+}
+
+pub fn syscall_create_file_a(
+    lp_file_name: u64,
+    desired_access: u32,
+    _share_mode: u32,
+    _security_attrs: u64,
+    creation_disp: u32,
+    _flags_attrs: u32,
+) -> u64 {
+    let Some(raw_path) = read_user_cstr(lp_file_name, 128) else {
+        LAST_ERROR.store(998, Ordering::Relaxed);
+        return INVALID_HANDLE_VALUE;
+    };
+    let norm = normalize_win32_path(&raw_path);
+    if norm.is_empty() {
+        LAST_ERROR.store(123, Ordering::Relaxed);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    let writable = (desired_access & GENERIC_WRITE) != 0;
+    let fat_name = norm.strip_prefix("disk/").unwrap_or(norm.as_str());
+
+    let data: Vec<u8> = match creation_disp {
+        CREATE_NEW => {
+            if crate::fs::fat32::read(fat_name).is_some() {
+                LAST_ERROR.store(80, Ordering::Relaxed);
+                return INVALID_HANDLE_VALUE;
+            }
+            if crate::fs::fat32::write(fat_name, &[]).is_err() {
+                LAST_ERROR.store(5, Ordering::Relaxed);
+                return INVALID_HANDLE_VALUE;
+            }
+            Vec::new()
+        }
+        CREATE_ALWAYS => {
+            if crate::fs::fat32::write(fat_name, &[]).is_err() {
+                LAST_ERROR.store(5, Ordering::Relaxed);
+                return INVALID_HANDLE_VALUE;
+            }
+            Vec::new()
+        }
+        OPEN_EXISTING => {
+            if writable {
+                match crate::fs::fat32::read(fat_name) {
+                    Some(buf) => buf,
+                    None => {
+                        LAST_ERROR.store(2, Ordering::Relaxed);
+                        return INVALID_HANDLE_VALUE;
+                    }
+                }
+            } else {
+                match crate::fs::read_any(&norm) {
+                    Some((_, buf)) => buf,
+                    None => {
+                        LAST_ERROR.store(2, Ordering::Relaxed);
+                        return INVALID_HANDLE_VALUE;
+                    }
+                }
+            }
+        }
+        OPEN_ALWAYS => {
+            if let Some(buf) = crate::fs::fat32::read(fat_name) {
+                buf
+            } else if !writable {
+                if let Some((_, buf)) = crate::fs::read_any(&norm) {
+                    buf
+                } else {
+                    LAST_ERROR.store(2, Ordering::Relaxed);
+                    return INVALID_HANDLE_VALUE;
+                }
+            } else {
+                if crate::fs::fat32::write(fat_name, &[]).is_err() {
+                    LAST_ERROR.store(5, Ordering::Relaxed);
+                    return INVALID_HANDLE_VALUE;
+                }
+                Vec::new()
+            }
+        }
+        TRUNCATE_EXISTING => {
+            if crate::fs::fat32::read(fat_name).is_none() {
+                LAST_ERROR.store(2, Ordering::Relaxed);
+                return INVALID_HANDLE_VALUE;
+            }
+            if crate::fs::fat32::write(fat_name, &[]).is_err() {
+                LAST_ERROR.store(5, Ordering::Relaxed);
+                return INVALID_HANDLE_VALUE;
+            }
+            Vec::new()
+        }
+        _ => {
+            LAST_ERROR.store(87, Ordering::Relaxed);
+            return INVALID_HANDLE_VALUE;
+        }
+    };
+
+    let mut table = OPEN_FILES.lock();
+    if table.len() >= MAX_OPEN_FILES {
+        LAST_ERROR.store(4, Ordering::Relaxed);
+        return INVALID_HANDLE_VALUE;
+    }
+    let handle = NEXT_FILE_HANDLE.fetch_add(1, Ordering::SeqCst);
+    table.push(OpenFile {
+        handle,
+        name: String::from(fat_name),
+        writable,
+        dirty: false,
+        data,
+        pos: 0,
+    });
+    LAST_ERROR.store(0, Ordering::Relaxed);
+    handle
+}
+
+pub fn syscall_close_handle(handle: u64) -> i32 {
+    if handle == HANDLE_STDIN || handle == HANDLE_STDOUT || handle == HANDLE_STDERR {
+        LAST_ERROR.store(0, Ordering::Relaxed);
+        return 1;
+    }
+    let removed = {
+        let mut table = OPEN_FILES.lock();
+        table
+            .iter()
+            .position(|f| f.handle == handle)
+            .map(|idx| table.remove(idx))
+    };
+    let Some(file) = removed else {
+        LAST_ERROR.store(6, Ordering::Relaxed);
+        return 0;
+    };
+    if file.writable && file.dirty {
+        if crate::fs::fat32::write(&file.name, &file.data).is_err() {
+            LAST_ERROR.store(29, Ordering::Relaxed);
+            return 0;
+        }
+    }
+    LAST_ERROR.store(0, Ordering::Relaxed);
+    1
+}
+
+pub fn syscall_get_file_size(handle: u64, lp_size_high: u64) -> u32 {
+    let size = {
+        let table = OPEN_FILES.lock();
+        table
+            .iter()
+            .find(|f| f.handle == handle)
+            .map(|f| f.data.len())
+    };
+    let Some(len) = size else {
+        LAST_ERROR.store(6, Ordering::Relaxed);
+        return u32::MAX;
+    };
+    if lp_size_high != 0 {
+        let hi = ((len as u64) >> 32) as u32;
+        if copy_to_user(lp_size_high, &hi.to_le_bytes()).is_err() {
+            LAST_ERROR.store(998, Ordering::Relaxed);
+            return u32::MAX;
+        }
+    }
+    LAST_ERROR.store(0, Ordering::Relaxed);
+    (len as u64 & 0xFFFF_FFFF) as u32
+}
+
 /// Resolve a `KERNEL32.dll` import into `(syscall_number, win64_arg_count)` so the PE32+
 /// loader emits a Ring-3 `SYSCALL` thunk instead of patching a Ring-0 address into the IAT.
 pub fn resolve_import_syscall(dll_name: &str, symbol_name: &str) -> Option<(u32, usize)> {
@@ -587,6 +890,9 @@ pub fn resolve_import_syscall(dll_name: &str, symbol_name: &str) -> Option<(u32,
         "GetStdHandle" => Some((SYS_WIN32_GET_STD_HANDLE, 1)),
         "WriteFile" => Some((SYS_WIN32_WRITE_FILE, 5)),
         "ReadFile" => Some((SYS_WIN32_READ_FILE, 5)),
+        "CreateFileA" => Some((SYS_WIN32_CREATE_FILE_A, 6)),
+        "CloseHandle" => Some((SYS_WIN32_CLOSE_HANDLE, 1)),
+        "GetFileSize" => Some((SYS_WIN32_GET_FILE_SIZE, 2)),
         "GetCurrentProcessId" => Some((SYS_WIN32_GET_PID, 0)),
         "GetCurrentThreadId" => Some((SYS_WIN32_GET_TID, 0)),
         "GetLastError" => Some((SYS_WIN32_GET_LAST_ERROR, 0)),

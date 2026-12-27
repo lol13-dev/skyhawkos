@@ -1,17 +1,21 @@
-use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::fpu::{self, FxSaveArea};
-use super::memory::kernel_cr3;
+use super::memory::{alloc_zeroed_frame, map_page, PageFlags, PAGE_SIZE};
 use super::pic::ticks;
 use super::{skyhawk_context_switch, skyhawk_task_trampoline, InterruptFrame};
 
 const MAX_TASKS: usize = 16;
-const TASK_STACK_SIZE: usize = 16 * 1024;
 const TIME_SLICE_TICKS: u64 = 2;
+
+/// Each task slot reserves one unmapped guard page followed by four mapped stack pages.
+const KSTACK_VA_BASE: u64 = 0xFFFF_9850_0000_0000;
+const KSTACK_PAGES: usize = 4;
+const KSTACK_SLOT_STRIDE: u64 = ((KSTACK_PAGES + 1) * PAGE_SIZE) as u64;
+
+static NEXT_KSTACK_SLOT: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskState {
@@ -37,8 +41,8 @@ pub struct TaskSnapshot {
     pub id: u32,
     pub name: &'static str,
     pub state: TaskState,
-    pub cr3_phys: u64,
     pub switches: u64,
+    pub guard_va: u64,
 }
 
 struct Task {
@@ -46,11 +50,10 @@ struct Task {
     name: &'static str,
     state: TaskState,
     saved_rsp: u64,
-    cr3_phys: u64,
     switches: u64,
     wake_tick: u64,
     fpu: FxSaveArea,
-    _stack: Option<Box<[u8]>>,
+    guard_va: u64,
 }
 
 struct Scheduler {
@@ -102,11 +105,10 @@ pub fn init() {
         name: "raven-shell",
         state: TaskState::Running,
         saved_rsp: 0,
-        cr3_phys: kernel_cr3(),
         switches: 1,
         wake_tick: 0,
         fpu: fpu::clean_area(),
-        _stack: None,
+        guard_va: 0,
     });
     sched.current = 0;
     sched.count = 1;
@@ -116,9 +118,8 @@ pub fn init() {
 }
 
 pub fn spawn(name: &'static str, entry: fn(u64) -> !, arg: u64) -> Option<u32> {
-    let mut stack = vec![0u8; TASK_STACK_SIZE].into_boxed_slice();
-    let stack_base = stack.as_mut_ptr() as usize;
-    let stack_top = (stack_base + TASK_STACK_SIZE) & !0xF;
+    let (guard_va, stack_top_u64) = alloc_guarded_kstack()?;
+    let stack_top = (stack_top_u64 as usize) & !0xF;
     let initial_rsp = (stack_top - 8 * 8) as u64;
 
     unsafe {
@@ -149,11 +150,10 @@ pub fn spawn(name: &'static str, entry: fn(u64) -> !, arg: u64) -> Option<u32> {
                     name,
                     state: TaskState::Ready,
                     saved_rsp: initial_rsp,
-                    cr3_phys: kernel_cr3(),
                     switches: 0,
                     wake_tick: 0,
                     fpu: fpu::clean_area(),
-                    _stack: Some(stack),
+                    guard_va,
                 });
                 sched.count += 1;
                 Some(id)
@@ -167,6 +167,47 @@ pub fn spawn(name: &'static str, entry: fn(u64) -> !, arg: u64) -> Option<u32> {
         x86_64::instructions::interrupts::enable();
     }
     assigned_id
+}
+
+/// Reserve a slot, leave its first page unmapped, and map four zeroed RW-NX stack pages.
+fn alloc_guarded_kstack() -> Option<(u64, u64)> {
+    let slot = NEXT_KSTACK_SLOT.fetch_add(1, Ordering::SeqCst);
+    if slot >= MAX_TASKS {
+        return None;
+    }
+
+    let guard_va = KSTACK_VA_BASE + (slot as u64) * KSTACK_SLOT_STRIDE;
+    let stack_flags = PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::NO_EXECUTE;
+
+    // The unmapped low page faults immediately if a kernel stack grows downward too far.
+    for p in 1..=KSTACK_PAGES {
+        let va = guard_va + (p * PAGE_SIZE) as u64;
+        let phys = alloc_zeroed_frame()?;
+        map_page(va, phys, stack_flags).ok()?;
+    }
+
+    // The stack grows downward from the first byte above its four mapped pages.
+    let stack_top = guard_va + KSTACK_SLOT_STRIDE;
+    Some((guard_va, stack_top))
+}
+
+/// Count active scheduler tasks whose kernel stacks have an unmapped guard page.
+pub fn guarded_stack_count() -> usize {
+    let was_enabled = x86_64::instructions::interrupts::are_enabled();
+    x86_64::instructions::interrupts::disable();
+    let count = {
+        let sched = SCHEDULER.lock();
+        sched
+            .tasks
+            .iter()
+            .flatten()
+            .filter(|t| t.guard_va != 0)
+            .count()
+    };
+    if was_enabled {
+        x86_64::instructions::interrupts::enable();
+    }
+    count
 }
 
 enum OutgoingState {
@@ -447,8 +488,8 @@ pub fn snapshot() -> (Vec<TaskSnapshot>, u64) {
                 id: t.id,
                 name: t.name,
                 state: t.state,
-                cr3_phys: t.cr3_phys,
                 switches: t.switches,
+                guard_va: t.guard_va,
             });
         }
         (list, sched.total_switches)

@@ -157,6 +157,22 @@ pub extern "C" fn skyhawk_syscall_dispatch(frame: &mut SyscallFrame) {
                 frame.r8,
             ) as u64;
         }
+        n if n == win32_syscalls::SYS_WIN32_CREATE_FILE_A as u64 => {
+            frame.rax = win32_syscalls::syscall_create_file_a(
+                frame.rdi,
+                frame.rsi as u32,
+                frame.rdx as u32,
+                frame.r10,
+                frame.r8 as u32,
+                frame.r9 as u32,
+            );
+        }
+        n if n == win32_syscalls::SYS_WIN32_CLOSE_HANDLE as u64 => {
+            frame.rax = win32_syscalls::syscall_close_handle(frame.rdi) as u64;
+        }
+        n if n == win32_syscalls::SYS_WIN32_GET_FILE_SIZE as u64 => {
+            frame.rax = win32_syscalls::syscall_get_file_size(frame.rdi, frame.rsi) as u64;
+        }
         unknown => {
             crate::serial_println!("[SYS ] Unknown syscall #{} from Ring-3", unknown);
             frame.rax = u64::MAX;

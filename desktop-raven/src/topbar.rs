@@ -12,10 +12,11 @@ const PILL_W: usize = 54;
 const PILL_GAP: usize = 6;
 const PILL_START_X: usize = 266;
 
-const PILLS: [(WindowId, &str); 3] = [
+const PILLS: [(WindowId, &str); 4] = [
     (WindowId::Diagnostics, "DIAG"),
     (WindowId::Terminal, "TERM"),
     (WindowId::Prexure, "PREX"),
+    (WindowId::Files, "FILES"),
 ];
 
 pub struct TopbarState<'a> {
@@ -26,6 +27,7 @@ pub struct TopbarState<'a> {
     pub diag_open: bool,
     pub term_open: bool,
     pub prex_open: bool,
+    pub files_open: bool,
     pub focused: Option<WindowId>,
 }
 
@@ -49,7 +51,7 @@ pub fn render(canvas: &mut Canvas, state: &TopbarState<'_>) {
 
     // Left: Raven emblem + brand title
     canvas.draw_raven_icon(14, 10, 2, Rgb::SKY_BLUE);
-    canvas.draw_text(40, 11, "skyhawkOS A007", 2, Rgb::TEXT_MAIN);
+    canvas.draw_text(40, 11, "skyhawkOS B001", 2, Rgb::TEXT_MAIN);
     canvas.draw_text(222, 15, "RAVEN", 1, Rgb::SKY_BLUE);
 
     for (idx, &(id, label)) in PILLS.iter().enumerate() {
@@ -58,6 +60,7 @@ pub fn render(canvas: &mut Canvas, state: &TopbarState<'_>) {
             WindowId::Diagnostics => state.diag_open,
             WindowId::Terminal => state.term_open,
             WindowId::Prexure => state.prex_open,
+            WindowId::Files => state.files_open,
         };
         let is_focused = open && state.focused == Some(id);
         let (bg, border, text_col) = if is_focused {

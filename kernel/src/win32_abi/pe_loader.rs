@@ -46,7 +46,7 @@ const USER_PE_STACK_VA: u64 = 0x0000_0080_0030_0000;
 const USER_PE_STACK_PAGES: usize = 4;
 
 const THUNK_TABLE_OFFSET: usize = 0x100;
-const THUNK_STRIDE: usize = 0x20;
+const THUNK_STRIDE: usize = 0x40;
 const MAX_THUNKS: usize = (PAGE_SIZE - THUNK_TABLE_OFFSET) / THUNK_STRIDE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +305,9 @@ fn emit_win32_thunk(sys_nr: u32, args: usize) -> Vec<u8> {
     }
     if args >= 5 {
         b.extend_from_slice(&[0x4C, 0x8B, 0x44, 0x24, 0x38]);
+    }
+    if args >= 6 {
+        b.extend_from_slice(&[0x4C, 0x8B, 0x4C, 0x24, 0x40]);
     }
     b.push(0xB8);
     b.extend_from_slice(&sys_nr.to_le_bytes());

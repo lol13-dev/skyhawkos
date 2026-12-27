@@ -147,7 +147,7 @@ pub mod ffi_cpp {
 }
 
 // ============================================================================
-// Stack-Allocated String Formatter (Zero Heap Allocations for A007 Boot)
+// Stack-Allocated String Formatter (Zero Heap Allocations for B001 Boot)
 // ============================================================================
 
 struct StackStr<const N: usize> {
@@ -460,7 +460,7 @@ impl RavenCanvas {
 }
 
 // ============================================================================
-// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for A007)
+// Compact Built-In 5x7 ASCII Font (Zero External Font Dependencies for B001)
 // ============================================================================
 
 fn glyph_5x7(ch: char) -> [u8; 7] {
@@ -623,7 +623,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
 
     // Top-left: Raven icon + OS version branding
     canvas.draw_raven_emblem(14, 10, 1, Rgb::SKY_BLUE, 255);
-    canvas.draw_text(38, 10, "skyhawkOS A007", 2, Rgb::TEXT_PRIMARY);
+    canvas.draw_text(38, 10, "skyhawkOS B001", 2, Rgb::TEXT_PRIMARY);
     canvas.draw_text(218, 13, "RAVEN", 1, Rgb::SKY_BLUE);
 
     // Top-right: Live PreXure wattage, battery estimate, and CPU clock state
@@ -678,7 +678,7 @@ fn render_raven_boot_ui(canvas: &mut RavenCanvas, t: &BootTelemetry) {
     canvas.draw_text(
         card_x + 38,
         card_y + 12,
-        "SKYHAWKOS A007 // ACPI, USB-XHCI & A1707 DIAG",
+        "SKYHAWKOS B001 // BETA HARDWARE & WIN32 DIAG",
         2,
         Rgb::SKY_BLUE,
     );
@@ -926,7 +926,7 @@ fn execute_raven_command(
 
     match head {
         "help" | "?" => {
-            term.push_line("Available skyhawkOS A007 commands:", Rgb::SKY_BLUE);
+            term.push_line("Available skyhawkOS B001 commands:", Rgb::SKY_BLUE);
             term.push_line(
                 "  help                 - Show this command list",
                 Rgb::TEXT_MAIN,
@@ -976,7 +976,7 @@ fn execute_raven_command(
                 Rgb::TEXT_MAIN,
             );
             term.push_line(
-                "  ver                  - Show skyhawkOS A007 build credits",
+                "  ver                  - Show skyhawkOS B001 build credits",
                 Rgb::TEXT_MAIN,
             );
             term.push_line(
@@ -1464,7 +1464,7 @@ fn execute_raven_command(
         }
         "ver" | "about" => {
             term.push_line(
-                "skyhawkOS A007 (Alpha ACPI, USB xHCI & Bare-Metal Ready) -- 90% Rust #![no_std] + 10% C++23",
+                "skyhawkOS B001 (Beta 1: NVMe, Win32 Disk I/O, Raven Files & Guarded Stacks) -- 90% Rust #![no_std] + 10% C++23",
                 Rgb::SKY_BLUE,
             );
             term.push_line(
@@ -1487,6 +1487,15 @@ fn execute_raven_command(
             term.push_line(
                 "Isolation: Ring-3 (CPL=3) + TSS.RSP0 + W^X + NX + SYSCALL/SYSRET active",
                 Rgb::SKY_BLUE,
+            );
+            // Count scheduler-managed tasks; the boot task remains on its bootstrap stack.
+            let guarded = arch::x86_64::sched::guarded_stack_count();
+            term.push_line(
+                &alloc::format!(
+                    "Stack Guards : {} kernel task(s) [4KiB UNMAPPED] + Ring-3 PE guard [ON]",
+                    guarded
+                ),
+                Rgb::EMERALD,
             );
             let fpu = arch::x86_64::fpu::status();
             term.push_line(
@@ -1587,7 +1596,7 @@ fn execute_raven_command(
         "ps" => {
             let (tasks, total_sw) = arch::x86_64::sched::snapshot();
             term.push_line(
-                "PID  STATE     SWITCHES  CR3             NAME",
+                "PID  STATE     SWITCHES  GUARD           NAME",
                 Rgb::SKY_BLUE,
             );
             for t in &tasks {
@@ -1597,13 +1606,19 @@ fn execute_raven_command(
                     arch::x86_64::sched::TaskState::Sleeping => Rgb::TEXT_MAIN,
                     arch::x86_64::sched::TaskState::Blocked => Rgb::TEXT_MUTED,
                 };
+                // PID 0 uses the boot stack; spawned tasks show their guard-page VA.
+                let guard_str = if t.guard_va != 0 {
+                    alloc::format!("0x{:012X}", t.guard_va & 0xFFFF_FFFF_FFFF)
+                } else {
+                    alloc::string::String::from("BOOT-STACK    ")
+                };
                 term.push_line(
                     &alloc::format!(
-                        "{:>3}  {:<8}  {:>8}  0x{:012X}  {}",
+                        "{:>3}  {:<8}  {:>8}  {}  {}",
                         t.id,
                         t.state.as_str(),
                         t.switches,
-                        t.cr3_phys,
+                        guard_str,
                         t.name
                     ),
                     col,
@@ -2098,7 +2113,7 @@ fn execute_raven_command(
                 .unwrap_or(telemetry.cpu.vendor.len());
             let vendor = core::str::from_utf8(&telemetry.cpu.vendor[..vendor_end]).unwrap_or("?");
 
-            let _ = writeln!(report, "skyhawkOS A007 Bare-Metal Hardware Field Report");
+            let _ = writeln!(report, "skyhawkOS B001 Bare-Metal Hardware Field Report");
             let _ = writeln!(report, "===============================================");
             let _ = writeln!(
                 report,
@@ -2422,6 +2437,47 @@ fn build_diag_info(
     }
 }
 
+fn build_files_panel_info() -> desktop_raven::compositor::FilesPanelInfo {
+    let initrd_files = fs::list()
+        .into_iter()
+        .map(|(name, size)| {
+            let is_exe = name.ends_with(".exe") || name.ends_with(".EXE");
+            desktop_raven::compositor::FileEntryInfo { name, size, is_exe }
+        })
+        .collect();
+
+    let (disk_mounted, disk_label, disk_free_kb, disk_total_kb, disk_files) =
+        if let Some(fi) = fs::fat32::info() {
+            let free_kb = (fi.free_clusters as u64 * fi.cluster_bytes as u64) / 1024;
+            let total_kb = (fi.total_clusters as u64 * fi.cluster_bytes as u64) / 1024;
+            let files = fs::fat32::list()
+                .into_iter()
+                .map(|(name, size)| {
+                    let is_exe = name.ends_with(".exe") || name.ends_with(".EXE");
+                    desktop_raven::compositor::FileEntryInfo { name, size, is_exe }
+                })
+                .collect();
+            (true, fi.label, free_kb, total_kb, files)
+        } else {
+            (
+                false,
+                alloc::string::String::new(),
+                0,
+                0,
+                alloc::vec::Vec::new(),
+            )
+        };
+
+    desktop_raven::compositor::FilesPanelInfo {
+        disk_mounted,
+        disk_label,
+        disk_free_kb,
+        disk_total_kb,
+        initrd_files,
+        disk_files,
+    }
+}
+
 fn build_prexure_panel_info(t: &BootTelemetry) -> desktop_raven::compositor::PrexurePanelInfo<'_> {
     desktop_raven::compositor::PrexurePanelInfo {
         profile: t.power.prexure.profile,
@@ -2445,7 +2501,7 @@ pub extern "C" fn kmain() -> ! {
     serial::init();
 
     serial_println!("============================================================");
-    serial_println!("  skyhawkOS A007 (Alpha ACPI, USB xHCI & Bare-Metal Ready)");
+    serial_println!("  skyhawkOS B001 (Beta 1: NVMe, Win32 Disk I/O & Raven Files)");
     serial_println!("  Lead Architect     : Spencer");
     serial_println!("  Co-Developed (AI)  : Gemini 4 Helium & Gemini 4 Neon");
     serial_println!("  Runtime Split      : 90% Rust (#![no_std]) + 10% C++23 Shim");
@@ -2600,13 +2656,14 @@ pub extern "C" fn kmain() -> ! {
         if let (Some(comp), Some(t)) = (compositor.as_ref(), term.as_ref()) {
             let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
             let prex = build_prexure_panel_info(&telemetry);
-            comp.compose(canvas, &diag, &prex, t, 0);
+            let files = build_files_panel_info();
+            comp.compose(canvas, &diag, &prex, &files, t, 0);
         }
     }
 
-    serial_println!("[UI  ] desktop-raven floating window compositor online (3 windows).");
+    serial_println!("[UI  ] desktop-raven floating window compositor online (4 windows).");
     serial_println!(
-        "[OK  ] skyhawkOS A007 online — drag windows, click PreXure buttons, or type 'help'"
+        "[OK  ] skyhawkOS B001 online — drag windows, click PreXure buttons, or type 'help'"
     );
 
     arch::x86_64::sched::init();
@@ -2639,6 +2696,7 @@ pub extern "C" fn kmain() -> ! {
     );
 
     let mut last_sec: u64 = 0;
+    let mut last_launch_tick: u64 = 0;
 
     loop {
         let mut full_compose = false;
@@ -2682,7 +2740,8 @@ pub extern "C" fn kmain() -> ! {
                                     let now_s = arch::x86_64::pic::uptime_secs();
                                     let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
                                     let prex = build_prexure_panel_info(&telemetry);
-                                    comp.compose(canvas, &diag, &prex, t, now_s);
+                                    let files = build_files_panel_info();
+                                    comp.compose(canvas, &diag, &prex, &files, t, now_s);
                                     full_compose = false;
                                 }
                             }
@@ -2721,6 +2780,51 @@ pub extern "C" fn kmain() -> ! {
                         );
                         full_compose = true;
                     }
+                    desktop_raven::compositor::CompositorAction::LaunchFile(tab, row_idx) => {
+                        let now_tick = arch::x86_64::pic::ticks();
+                        if now_tick.saturating_sub(last_launch_tick) < 35 {
+                            continue;
+                        }
+                        last_launch_tick = now_tick;
+                        let files_now = build_files_panel_info();
+                        let picked = if tab == 0 {
+                            files_now
+                                .initrd_files
+                                .get(row_idx)
+                                .map(|e| ("/initrd", e.clone()))
+                        } else {
+                            files_now
+                                .disk_files
+                                .get(row_idx)
+                                .map(|e| ("/disk", e.clone()))
+                        };
+                        if let Some((mount, entry)) = picked {
+                            let cmd = if entry.is_exe {
+                                alloc::format!("run {}/{}", mount, entry.name)
+                            } else {
+                                alloc::format!("cat {}/{}", mount, entry.name)
+                            };
+                            comp.focus_terminal();
+                            if let Some(canvas) = raven_canvas.as_mut() {
+                                let now_s = arch::x86_64::pic::uptime_secs();
+                                let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
+                                let prex = build_prexure_panel_info(&telemetry);
+                                comp.compose(canvas, &diag, &prex, &files_now, t, now_s);
+                            }
+                            t.push_line(
+                                &alloc::format!("skyhawk> {}", cmd),
+                                desktop_raven::theme_raven::Rgb::SKY_BLUE,
+                            );
+                            serial_println!("[UI  ] Raven Files clicked -> {}", cmd);
+                            let _ = execute_raven_command(
+                                &cmd,
+                                t,
+                                raven_canvas.as_mut(),
+                                &mut telemetry,
+                            );
+                            full_compose = true;
+                        }
+                    }
                 }
             }
         }
@@ -2749,7 +2853,8 @@ pub extern "C" fn kmain() -> ! {
                 if let (Some(comp), Some(t)) = (compositor.as_ref(), term.as_ref()) {
                     let diag = build_diag_info(&telemetry, scr_w, scr_h, fb_bpp);
                     let prex = build_prexure_panel_info(&telemetry);
-                    comp.compose(canvas, &diag, &prex, t, now_sec);
+                    let files = build_files_panel_info();
+                    comp.compose(canvas, &diag, &prex, &files, t, now_sec);
                 }
             } else {
                 if topbar_dirty {

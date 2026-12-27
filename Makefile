@@ -1,9 +1,9 @@
 # ============================================================================
-# skyhawkOS A007 — Master Build & QEMU Orchestration
+# skyhawkOS B001 — Master Build & QEMU Orchestration
 # Architect : Spencer (Co-developed with Gemini 4 Helium & Gemini 4 Neon)
 # ============================================================================
 
-VERSION        := A007
+VERSION        := B001
 KERNEL_NAME    := skyhawk-kernel
 KERNEL_DIR     := kernel
 BUILD_DIR      := build
@@ -16,10 +16,12 @@ MINGW_CFLAGS   := -O2 -Wall -Wextra -Werror -nostdlib -fno-builtin \
                   -fno-tree-loop-distribute-patterns -fno-stack-protector \
                   -mno-stack-arg-probe \
                   -Wl,--entry=mainCRTStartup -Wl,--subsystem,console -Wl,--dynamicbase
+APP_CFLAGS     := $(MINGW_CFLAGS)
 INITRD_DIR     := $(BUILD_DIR)/initrd
 INITRD_TAR     := $(BUILD_DIR)/initrd.tar
 DISK_IMG       := $(BUILD_DIR)/skyhawk-disk.img
 NVME_IMG       := $(BUILD_DIR)/skyhawk-nvme.img
+USB_IMG        := $(BUILD_DIR)/skyhawk-usb.img
 
 TARGET         := x86_64-unknown-none
 PROFILE        ?= release
@@ -67,7 +69,7 @@ QEMU_COMMON    := -M q35 -cpu qemu64,+smep,+smap,+umip -m 512M -vga std -serial 
                   -device usb-kbd,bus=xhci.0 \
                   -device usb-mouse,bus=xhci.0
 
-.PHONY: all kernel iso limine run run-uefi run-bios clean distclean check-tools installer initrd
+.PHONY: all kernel iso limine run run-uefi run-bios usb-img run-usb clean distclean check-tools installer initrd
 
 all: iso
 
@@ -90,15 +92,16 @@ limine: $(LIMINE_DIR)/limine
 
 initrd: $(INITRD_TAR)
 
-$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/sse_test.c apps/interact.c apps/README.txt
+$(INITRD_TAR): apps/hello.c apps/sysinfo.c apps/sse_test.c apps/interact.c apps/filetest.c apps/README.txt
 	@echo "[APPS ] Cross-compiling Ring-3 Windows x64 .exe apps (SSE2 enabled) via $(MINGW_CC)..."
 	mkdir -p $(INITRD_DIR)
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/hello.c    -o $(INITRD_DIR)/hello.exe    -lkernel32
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/sysinfo.c  -o $(INITRD_DIR)/sysinfo.exe  -lkernel32
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/sse_test.c -o $(INITRD_DIR)/sse_test.exe -lkernel32
 	$(MINGW_CC) $(MINGW_CFLAGS) apps/interact.c -o $(INITRD_DIR)/interact.exe -lkernel32
+	$(MINGW_CC) $(APP_CFLAGS) apps/filetest.c -o $(BUILD_DIR)/initrd/filetest.exe -lkernel32
 	cp -v apps/README.txt $(INITRD_DIR)/README.txt
-	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe sse_test.exe interact.exe
+	cd $(INITRD_DIR) && tar --format=ustar -cf ../initrd.tar README.txt hello.exe sysinfo.exe sse_test.exe interact.exe filetest.exe
 	@echo "[OK   ] Packed $(INITRD_TAR) successfully."
 
 iso: kernel limine $(INITRD_TAR)
@@ -152,6 +155,36 @@ endif
 
 run-bios: iso $(DISK_IMG) $(NVME_IMG)
 	$(QEMU) $(QEMU_COMMON)
+
+# Build an MBR-partitioned FAT32 EFI System Partition matching the installer layout.
+usb-img: kernel $(LIMINE_DIR)/limine $(INITRD_TAR)
+	@echo "[USB  ] Building 64 MiB MBR+ESP FAT32 UEFI USB image -> $(USB_IMG)"
+	rm -f $(USB_IMG)
+	dd if=/dev/zero of=$(USB_IMG) bs=1M count=64 status=none
+	python3 -c 'import struct; f=open("$(USB_IMG)","r+b"); f.seek(446); f.write(struct.pack("<BBBBBBBBII", 0x80, 0x20, 0x21, 0x00, 0xEF, 0xFE, 0xFF, 0xFF, 2048, 129024)); f.seek(510); f.write(b"\x55\xAA"); f.close()'
+	mformat -i $(USB_IMG)@@1M -F -c 1 -T 129024 -v SKYHAWKUSB ::
+	mmd -i $(USB_IMG)@@1M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine
+	mcopy -i $(USB_IMG)@@1M $(LIMINE_DIR)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $(USB_IMG)@@1M $(KERNEL_BIN) ::/boot/skyhawk-kernel
+	mcopy -i $(USB_IMG)@@1M $(INITRD_TAR) ::/boot/initrd.tar
+	mcopy -i $(USB_IMG)@@1M limine.conf ::/boot/limine/limine.conf
+	@echo "[OK   ] Built partitioned FAT32 UEFI USB image $(USB_IMG) (exact skyhawk-setup.exe layout)."
+
+run-usb: usb-img $(DISK_IMG) $(NVME_IMG)
+	@test -n "$(OVMF_CODE)" || (echo "[ERR] OVMF UEFI firmware not found; set OVMF_CODE=/path/to/OVMF_CODE.fd" && exit 1)
+	@echo "[QEMU ] Booting $(USB_IMG) from xHCI USB Mass Storage (no ISO CD-ROM)..."
+	$(QEMU) -M q35 -cpu qemu64,+smep,+smap,+umip -m 512M -vga std -serial stdio \
+		-no-reboot -no-shutdown \
+		-drive id=skyhawk_disk,file=$(DISK_IMG),format=raw,if=none \
+		-device ide-hd,drive=skyhawk_disk,bus=ide.0 \
+		-drive id=skyhawk_nvme,file=$(NVME_IMG),format=raw,if=none \
+		-device nvme,drive=skyhawk_nvme,serial=SKYHAWK01 \
+		-device qemu-xhci,id=xhci \
+		-drive id=skyhawk_usb,file=$(USB_IMG),format=raw,if=none \
+		-device usb-storage,drive=skyhawk_usb,bus=xhci.0,bootindex=1 \
+		-device usb-kbd,bus=xhci.0 \
+		-device usb-mouse,bus=xhci.0 \
+		-drive if=pflash,unit=0,format=raw,readonly=on,file=$(OVMF_CODE)
 
 clean:
 	cd $(KERNEL_DIR) && cargo clean

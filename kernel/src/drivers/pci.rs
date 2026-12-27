@@ -41,7 +41,6 @@ impl PciDevice {
     pub const fn abar_phys(&self) -> u64 {
         (self.bar5 & 0xFFFF_F000) as u64
     }
-
 }
 
 static PCI_DEVICES: Mutex<Vec<PciDevice>> = Mutex::new(Vec::new());

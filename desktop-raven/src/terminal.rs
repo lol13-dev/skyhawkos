@@ -61,7 +61,7 @@ impl RavenTerminal {
         };
 
         term.push_line(
-            "skyhawk-sh A007 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
+            "skyhawk-sh B001 (Raven Interactive Terminal) -- IRQs & PS/2 Keyboard LIVE",
             Rgb::SKY_BLUE,
         );
         term.push_line(
@@ -213,7 +213,7 @@ impl RavenTerminal {
         canvas.draw_text(
             self.x + PAD_X,
             self.y + 9,
-            "> RAVEN TERMINAL // skyhawk-sh A007",
+            "> RAVEN TERMINAL // skyhawk-sh B001",
             1,
             title_col,
         );
